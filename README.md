@@ -4,6 +4,14 @@ An Android app for ShareX v21 custom uploaders. Import the `.sxcu` files you alr
 
 Get `sxcu-android.apk` from **Releases** in this repository. Install it as an APK on Android 8.0 (API 26) or newer. A release is signed with the same key across version updates; CI's debug artifacts are separate and are not upgrade-compatible with releases.
 
+## Screenshots
+
+The Android CI workflow captures these screens from a running emulator using a dummy uploader and shortener. A successful run on `main` refreshes the images in `docs/screenshots`. The QR screenshot is SDR; it does not show HDR panel brightness.
+
+| Profiles | Shared to SXCU | Result | QR code |
+| --- | --- | --- | --- |
+| ![Profiles screen](docs/screenshots/03-profiles.png) | ![Shared text waiting for upload](docs/screenshots/04-shared-input.png) | ![Result and its actions](docs/screenshots/06-result.png) | ![QR code for the result](docs/screenshots/05-qr.png) |
+
 ## Use it
 
 1. Open **Manage SXCU** and choose **Import SXCU**. To update a saved profile, select **Replace file** on that profile and pick its replacement. This keeps the profile's identity and any destination assignments the new file still supports.

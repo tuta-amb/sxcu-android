@@ -32,10 +32,10 @@ class UploaderTest {
         assertEquals("https://cdn.example.org/p.png", result)
         assertEquals("a", request.headers["X-Test"])
         assertTrue(request.headers["Content-Type"]!!.startsWith("multipart/form-data; boundary="))
-        val body = request.body.utf8()
+        val body = checkNotNull(request.body).utf8()
         assertTrue(body.contains("name=\"title\"\r\n\r\np.png"))
         assertTrue(body.contains("name=\"file\"; filename=\"p.png\""))
-        assertTrue(request.body.toByteArray().toList().windowed(image.size).contains(image.toList()))
+        assertTrue(checkNotNull(request.body).toByteArray().toList().windowed(image.size).contains(image.toList()))
     }
 
     @Test fun binaryIsStreamedWithoutFileWrapping() = fixture { server ->
@@ -47,7 +47,7 @@ class UploaderTest {
         val request = server.takeRequest()
         assertEquals("PUT", request.method)
         assertEquals("application/octet-stream", request.headers["Content-Type"])
-        assertArrayEquals(bytes, request.body.toByteArray())
+        assertArrayEquals(bytes, checkNotNull(request.body).toByteArray())
         assertEquals("https://cdn.example.org/file", link)
     }
 
@@ -73,7 +73,7 @@ class UploaderTest {
             "DestinationType":"TextUploader", "Body":"FormURLEncoded", "Arguments":{"text":"{input}"}, "URL":"{responseurl}"
         """)
         assertEquals(server.url("/done").toString(), Uploader().run(p, UploadInput(Destination.TEXT, "a+b %/"), ask))
-        assertEquals("text=a%2Bb+%25%2F", server.takeRequest().body.utf8())
+        assertEquals("text=a%2Bb+%25%2F", checkNotNull(server.takeRequest().body).utf8())
         assertEquals("GET", server.takeRequest().method)
     }
 
@@ -86,7 +86,7 @@ class UploaderTest {
                 "Body":"${kind.name}", "Data":${gson.toJson(template)}, "URL":"{xml:/payload/url}"
             """)
             assertEquals("https://example.org/uploaded", Uploader().run(p, UploadInput(Destination.TEXT, data), ask))
-            val sent = server.takeRequest().body.utf8()
+            val sent = checkNotNull(server.takeRequest().body).utf8()
             if (kind == Body.JSON) assertEquals(data, gson.fromJson(sent, com.google.gson.JsonObject::class.java)["text"].asString)
             else assertTrue(sent.contains("&quot; &amp; &lt; &gt;"))
         }

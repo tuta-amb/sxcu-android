@@ -2,7 +2,7 @@
 
 An Android app for ShareX v21 custom uploaders. Import the `.sxcu` files you already use, assign them to images, text, files and URL shortening, and send from the app or Android's share sheet. There's no history, service account or built-in upload host.
 
-Get `sxcu-android.apk` from **Releases** in this repository. Install it as an APK on Android 8.0 (API 26) or newer. A release is signed with the same key across version updates; CI's debug artifacts are separate and are not upgrade-compatible with releases.
+Get `sxcu-android.apk` from **Releases** in this repository. Install it as an APK on Android 8.0 (API 26) or newer. Releases are signed with one key (certificate SHA-256 `14:92:C4:53:22:9D:4F:BB:1C:45:A9:A8:87:EF:9D:50:CB:D5:AA:64:EA:84:75:05:63:5E:E2:E5:E4:AB:93:CD`), so a newer release installs over an older one; CI's debug artifacts are separate and are not upgrade-compatible with releases.
 
 ## Screenshots
 
@@ -19,13 +19,13 @@ The Android CI workflow captures these screens from a running emulator using a d
 3. Turn on the after-upload actions you want. When Shorten URL is on, upload links are shortened at most once automatically. Copy can run with either share or QR, and share and QR are mutually exclusive. The result keeps the original URL if shortening fails.
 4. The result screen can copy, share, shorten or show a QR code. QR brightness is scoped to that screen. Android 14+ can render its HDR gain map where the display allows it; Android 15+ also gets a headroom request. Actual brightness depends on the device and conditions.
 
-SXCU profiles can contain API credentials. Only import files you trust. Profiles and preferences stay in app-private storage with backups disabled. Sending contacts the configured uploader; enabling shortening also sends the returned URL to the shortener. An unencrypted HTTP request or a dynamic destination needs confirmation. Redirects are limited to the same origin. The app does not send files or URLs when you import a profile or open a share target.
+Sharing takes one item at a time. If Android closes the app before you send, share the item again. SXCU profiles can contain API credentials, and they are stored unencrypted in the app's private storage. Only import files you trust. Profiles and preferences stay in app-private storage with backups disabled. Sending contacts the configured uploader; enabling shortening also sends the returned URL to the shortener. An unencrypted HTTP request or a dynamic destination needs confirmation. Redirects are limited to the same origin. The app does not send files or URLs when you import a profile or open a share target.
 
 ## Compatibility
 
 Target: [ShareX v21.0.0](https://github.com/ShareX/ShareX/tree/v21.0.0) and its [custom-uploader format](https://getsharex.com/docs/custom-uploader.html). Uses SXCU methods, parameters, headers, multipart form fields and streaming files, raw binary, URL-encoded forms, and JSON/XML bodies. URL and error templates support body text, final request URL, headers, JSONPath, XPath, regex captures, nested substitutions, base64, choice/input dialogs, and common timestamp/random name tokens.
 
-This is not a full ShareX port. URL sharing services, thumbnail/deletion actions, and desktop-only name tokens aren't included. Regex/JSONPath/XPath use Java/Android libraries rather than ShareX's .NET libraries; unusual expressions may need adjustment. Re-export legacy ShareX files using v21 if they use the pre-v14 `$...$` syntax. For safety the app rejects XML document type declarations, transport-header overrides, redirects that would send the body again, and cross-origin redirects. It only treats a valid HTTP(S) URL as a success result.
+This is not a full ShareX port. URL sharing services, thumbnail/deletion actions, and desktop-only name tokens (including local-file lookup) aren't included. Profiles that use an unknown template function or a desktop-only token are refused at import. If a returned URL repeats a key or token that was sent with the request, the app warns and skips the automatic actions. Regex/JSONPath/XPath use Java/Android libraries rather than ShareX's .NET libraries; unusual expressions may need adjustment. Re-export legacy ShareX files using v21 if they use the pre-v14 `$...$` syntax. For safety the app rejects XML document type declarations, transport-header overrides, redirects that would send the body again, and cross-origin redirects. It only treats a valid HTTP(S) URL as a success result.
 
 ## Build
 

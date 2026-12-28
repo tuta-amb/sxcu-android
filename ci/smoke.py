@@ -40,17 +40,30 @@ def adb(*args, data=None):
     return subprocess.run(('adb', *args), input=data, capture_output=True, check=True, timeout=30).stdout
 
 def nodes():
-    adb('shell', 'uiautomator', 'dump', '/sdcard/sxcu.xml')
-    return list(ET.fromstring(adb('exec-out', 'cat', '/sdcard/sxcu.xml')).iter('node'))
+    # A dump fails while the window is settling. Report nothing so the caller polls again.
+    adb('shell', 'rm', '-f', '/sdcard/sxcu.xml')
+    try:
+        adb('shell', 'uiautomator', 'dump', '/sdcard/sxcu.xml')
+        return list(ET.fromstring(adb('exec-out', 'cat', '/sdcard/sxcu.xml')).iter('node'))
+    except (ET.ParseError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return []
 
 def node(label):
-    deadline = time.monotonic() + 22
+    deadline = time.monotonic() + 45
+    available = []
     while time.monotonic() < deadline:
         available = nodes()
         for n in available:
             if label in (n.get('text'), n.get('content-desc')):
                 return n
-        time.sleep(.2)
+        # A freshly booted emulator can raise an unrelated "isn't responding" dialog.
+        if any("isn't responding" in (n.get('text') or '') for n in available):
+            for n in available:
+                if n.get('text') == 'Wait':
+                    x1, y1, x2, y2 = (int(i) for i in re.findall(r'\d+', n.get('bounds')))
+                    adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+        time.sleep(.5)
+    screenshot('failure')
     raise AssertionError(f'{label!r} not visible: {[n.get("text") for n in available if n.get("text")]}')
 
 def tap(label):
@@ -88,6 +101,7 @@ adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}')
 try:
     adb('shell', 'am', 'start', '-n', COMPONENT)
     node('After upload tasks')
+    node('Import SXCU')
     screenshot('01-empty-home')
     tap('Manage SXCU')
     node('Only import SXCU files you trust.')

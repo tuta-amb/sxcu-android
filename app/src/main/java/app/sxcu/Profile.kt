@@ -1,0 +1,139 @@
+package app.sxcu
+
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
+import com.google.gson.Strictness
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.URLDecoder
+import java.util.Locale
+
+internal class UploaderError(message: String) : Exception(message)
+internal fun requireConfig(condition: Boolean, message: String) {
+    if (!condition) throw UploaderError(message)
+}
+internal enum class Destination(val title: String, val flag: String, val bit: Int) {
+    IMAGE("Images", "ImageUploader", 1), TEXT("Text", "TextUploader", 2),
+    FILE("Files", "FileUploader", 4), SHORTEN("URL shortener", "URLShortener", 8)
+}
+internal enum class Body { None, MultipartFormData, FormURLEncoded, JSON, XML, Binary }
+internal enum class Method { GET, POST, PUT, PATCH, DELETE }
+internal val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()
+
+internal class Profile(
+    val name: String, val method: Method, val endpoint: String, val parameters: Map<String, String>,
+    val headers: Map<String, String>, val body: Body, val arguments: Map<String, String>,
+    val fileField: String, val data: String, val url: String, val error: String,
+    private val flags: Set<Destination>,
+) {
+    val hostLabel: String = requestPrefix(endpoint).toHttpUrlOrNull()?.host
+        ?.takeUnless { endpoint.substringBefore('/', "").contains('{') ||
+            endpoint.substringAfter("://", endpoint).substringBefore('/').substringBefore('?').contains('{') }
+        ?: "Dynamic endpoint"
+
+    fun supports(kind: Destination): Boolean = (flags.isEmpty() || kind in flags) && when (kind) {
+        Destination.IMAGE, Destination.FILE -> method != Method.GET &&
+            (body == Body.Binary || (body == Body.MultipartFormData && fileField.isNotBlank()))
+        Destination.TEXT -> method != Method.GET || body == Body.None
+        Destination.SHORTEN -> body != Body.Binary && (method != Method.GET || body == Body.None)
+    }
+
+    companion object {
+        const val MAX_BYTES = 512 * 1024
+        fun parse(sxcu: String): Profile {
+            val root = try { gson.fromJson(sxcu.removePrefix("\uFEFF"), JsonObject::class.java) }
+            catch (_: Exception) { throw UploaderError("This is not a valid SXCU JSON object.") }
+                ?: throw UploaderError("This is not a valid SXCU JSON object.")
+            fun string(key: String): String {
+                val field = root.entrySet().lastOrNull { it.key.equals(key, true) }?.value
+                if (field == null || field.isJsonNull) return ""
+                if (field.isJsonPrimitive) return field.asString
+                throw UploaderError("Invalid $key in SXCU.")
+            }
+            fun fields(key: String): Map<String, String> {
+                val field = root.entrySet().lastOrNull { it.key.equals(key, true) }?.value
+                if (field == null || field.isJsonNull) return emptyMap()
+                if (!field.isJsonObject) throw UploaderError("Invalid $key in SXCU.")
+                return field.asJsonObject.entrySet().associate { (k, v) ->
+                    k to when {
+                        v.isJsonNull -> ""
+                        v.isJsonPrimitive -> v.asString
+                        else -> throw UploaderError("Invalid value in SXCU $key.")
+                    }
+                }
+            }
+            val version = string("Version").split('.').mapNotNull { it.toIntOrNull() }
+            requireConfig(version.isEmpty() || (version.first() > 13 ||
+                version.first() == 13 && (version.getOrElse(1) { 0 } > 7 ||
+                version.getOrElse(1) { 0 } == 7 && version.getOrElse(2) { 0 } > 1)),
+                "Re-export legacy SXCU files in ShareX v21 to update their syntax.")
+            val endpoint = string("RequestURL").trim()
+            requireConfig(endpoint.isNotEmpty(), "The SXCU has no RequestURL.")
+            val method = enumValue<Method>(string("RequestMethod"), Method.POST)
+            val body = enumValue<Body>(string("Body"), Body.None)
+            val dest = string("DestinationType")
+            val bits = dest.toIntOrNull()
+            val list = dest.split(',').map { it.trim() }
+            val flags = Destination.entries.filterTo(linkedSetOf()) { item ->
+                (bits != null && bits and item.bit != 0) || list.any { it.equals(item.flag, true) }
+            }
+            if (flags.isEmpty() && !dest.equals("None", true) && dest.isNotBlank() && bits != 0) {
+                throw UploaderError("This SXCU does not list an upload or shortening destination.")
+            }
+            // ShareX treats inline query pairs as parameters; explicit Parameters takes priority.
+            val parameters = LinkedHashMap(fields("Parameters"))
+            val parts = splitEndpoint(endpoint)
+            parts.second?.split('&')?.filter { it.isNotEmpty() }?.forEach { pair ->
+                val key = queryDecode(pair.substringBefore('='))
+                if (key !in parameters) parameters[key] = queryDecode(pair.substringAfter('=', ""))
+            }
+            val display = string("Name").trim().ifEmpty {
+                requestPrefix(parts.first).toHttpUrlOrNull()?.host ?: "Unnamed uploader"
+            }
+            return Profile(display, method, parts.first, parameters, fields("Headers"), body, fields("Arguments"),
+                string("FileFormName"), string("Data"), string("URL"), string("ErrorMessage"), flags).also { profile ->
+                requireConfig(Destination.entries.any(profile::supports), "No supported destination matches this request format.")
+            }
+        }
+        private inline fun <reified T : Enum<T>> enumValue(s: String, default: T): T =
+            if (s.isEmpty()) default else s.toIntOrNull()?.let { enumValues<T>().getOrNull(it) }
+                ?: enumValues<T>().find { it.name.equals(s, true) }
+                ?: throw UploaderError("Unknown SXCU ${T::class.simpleName}.")
+
+        private fun queryDecode(value: String): String = try { URLDecoder.decode(value, "UTF-8") }
+            catch (_: IllegalArgumentException) { value }
+
+        private fun splitEndpoint(s: String): Pair<String, String?> {
+            var depth = 0
+            var escaped = false
+            var query = -1
+            var end = s.length
+            for ((i, ch) in s.withIndex()) {
+                if (escaped) { escaped = false; continue }
+                when (ch) {
+                    '\\' -> escaped = true
+                    '{' -> depth++
+                    '}' -> depth--
+                    '?' -> if (depth == 0 && query < 0) query = i
+                    '#' -> if (depth == 0) { end = i; break }
+                }
+            }
+            return if (query < 0) s.substring(0, end) to null else
+                s.substring(0, query) to s.substring(query + 1, end)
+        }
+    }
+}
+
+internal fun requestPrefix(url: String): String = when {
+    url.startsWith("//") -> "https:$url"
+    url.contains("://") -> url
+    else -> "https://$url"
+}
+
+internal fun httpLink(text: String): String? {
+    val value = text.trim()
+    if (value.length > 16384 || value.any { it.isWhitespace() || it.isISOControl() || it == '\\' ||
+        it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069' } ||
+        !value.lowercase(Locale.ROOT).let { it.startsWith("https://") || it.startsWith("http://") }) return null
+    val url = value.toHttpUrlOrNull() ?: return null
+    return value.takeIf { url.username.isEmpty() && url.password.isEmpty() }
+}

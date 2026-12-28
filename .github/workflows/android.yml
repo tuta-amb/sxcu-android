@@ -100,28 +100,6 @@ jobs:
         with:
           name: emulator-screens
           path: screens/*.png
-  screenshot-docs:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [emulator]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    concurrency:
-      group: screenshot-docs-main
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: emulator-screens
-          path: generated-screens
-      - name: Update README screenshots
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash ci/publish-screenshots.sh
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: [build, emulator]
@@ -138,3 +116,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes release/sxcu-android.apk release/sxcu-android.apk.sha256
+  screenshot-docs:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: [emulator, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: screenshot-docs-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: emulator-screens
+          path: generated-screens
+      - name: Update README screenshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/publish-screenshots.sh

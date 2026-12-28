@@ -6,7 +6,7 @@ Get `sxcu-android.apk` from **Releases** in this repository. Install it as an AP
 
 ## Screenshots
 
-The Android CI workflow captures these screens from a running emulator using a dummy uploader and shortener. A successful run on `main` refreshes the images in `docs/screenshots`. The QR screenshot is SDR; it does not show HDR panel brightness.
+The Android CI workflow captures these screens from a running emulator using a dummy uploader and shortener. Publishing a release refreshes the images in `docs/screenshots` from that release's CI run. The QR screenshot is SDR; it does not show HDR panel brightness.
 
 | Profiles | Shared to SXCU | Result | QR code |
 | --- | --- | --- | --- |

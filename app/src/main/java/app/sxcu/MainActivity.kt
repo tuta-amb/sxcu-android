@@ -193,7 +193,6 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
         } else {
             Destination.entries.forEach { kind -> DestinationPicker(vm, kind) }
         }
-        TaskSwitch("Shorten uploaded file's links", vm.tasks.shorten, !vm.busy) { vm.changeTasks(vm.tasks.copy(shorten = it)) }
     }
     Section("After upload tasks") {
         TaskSwitch("Shorten URL", vm.tasks.shorten, !vm.busy) { vm.changeTasks(vm.tasks.copy(shorten = it)) }

@@ -69,7 +69,12 @@ def node(label):
     raise AssertionError(f'{label!r} not visible: {[n.get("text") for n in available if n.get("text")]}')
 
 def tap(label):
-    bounds = [int(i) for i in re.findall(r'\d+', node(label).get('bounds'))]
+    # A tap during a scroll is swallowed or misses, so wait for the target to stop moving.
+    before, after = None, node(label).get('bounds')
+    while before != after:
+        time.sleep(.5)
+        before, after = after, node(label).get('bounds')
+    bounds = [int(i) for i in re.findall(r'\d+', after)]
     x1, y1, x2, y2 = bounds
     adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
 

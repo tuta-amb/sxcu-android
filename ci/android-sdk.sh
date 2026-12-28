@@ -4,6 +4,7 @@ sdk="$RUNNER_TEMP/sxcu-sdk"
 archive="$RUNNER_TEMP/android-command-line.zip"
 curl -fSL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$archive"
 echo "c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3  $archive" | sha256sum --check
+mkdir -p "$sdk/cmdline-tools"
 unzip -q "$archive" -d "$sdk/cmdline-tools"
 mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
 # Feed the prompts, while preserving sdkmanager's status rather than yes's SIGPIPE.

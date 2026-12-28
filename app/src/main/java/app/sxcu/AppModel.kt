@@ -38,7 +38,9 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     private var promptAnswer: CompletableDeferred<String>? = null
     var prompt by mutableStateOf<Prompt?>(null)
         private set
-    var profiles by mutableStateOf(loadProfiles())
+    var profiles by mutableStateOf(emptyList<ProfileRecord>())
+        private set
+    var profilesLoaded by mutableStateOf(false)
         private set
     var selection by mutableStateOf(Destination.entries.associateWith { prefs.getString("dest_${it.name}", null) })
         private set
@@ -66,6 +68,10 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     var shareInput by mutableStateOf(false)
         private set
     var hasHandledLaunchIntent = false
+    private val loading = viewModelScope.launch {
+        profiles = withContext(Dispatchers.IO) { loadProfiles() }
+        profilesLoaded = true
+    }
 
     private fun loadProfiles(): List<ProfileRecord> = prefs.getString("profiles", null)?.let { stored ->
         try {
@@ -107,15 +113,14 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
                 }
                 bytes.toByteArray()
             }
-            val sxcu = when {
-                data.size >= 2 && data[0] == 0xff.toByte() && data[1] == 0xfe.toByte() -> data.toString(Charsets.UTF_16LE)
-                data.size >= 2 && data[0] == 0xfe.toByte() && data[1] == 0xff.toByte() -> data.toString(Charsets.UTF_16BE)
-                else -> data.toString(Charsets.UTF_8)
-            }.removePrefix("\uFEFF")
+            val sxcu = decodeText(data)
             ProfileRecord(replace ?: UUID.randomUUID().toString(), sxcu, Profile.parse(sxcu))
         }
         if (replace != null) {
-            requireConfig(profiles.any { it.id == replace }, "This profile no longer exists.")
+            val old = profiles.firstOrNull { it.id == replace } ?: throw UploaderError("This profile no longer exists.")
+            if (old.profile.originLabel != record.profile.originLabel) {
+                ask(Prompt.Change(old.profile.originLabel, record.profile.originLabel))
+            }
             store(profiles.map { if (it.id == replace) record else it })
             Destination.entries.filter { selection[it] == replace && !record.profile.supports(it) }.forEach { choose(it, null) }
         } else {
@@ -161,6 +166,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         if (intent.action != Intent.ACTION_SEND) return
         if (busy) { error = "An upload or import is still running. Share again once it finishes."; return }
         task {
+            picked = null; text = ""; url = ""; pendingEffect = null; result = null; qr = false; shareInput = false
             @Suppress("DEPRECATION")
             val stream = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
@@ -169,7 +175,11 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             val shared = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: item?.text)?.toString()
                 ?: item?.uri?.toString()?.let(::httpLink)
             when {
-                uri != null -> setFile(describe(uri, intent.type))
+                uri != null -> {
+                    requireConfig(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0,
+                        "The sending app didn't grant access to that file.")
+                    setFile(describe(uri, intent.type))
+                }
                 !shared.isNullOrBlank() -> {
                     requireConfig(shared.length <= 1_048_576, "Shared text is too long.")
                     if (httpLink(shared) != null) { url = shared.trim(); tab = InputTab.URL }
@@ -177,8 +187,6 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
                 }
                 else -> throw UploaderError("No supported text, URL, or file was shared.")
             }
-            result = null
-            qr = false
             managing = false
             shareInput = true
             jumpToInput++
@@ -193,6 +201,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     fun respond(value: String?) {
         if (value == null) promptAnswer?.cancel() else promptAnswer?.complete(value)
     }
+    fun shareWasCleared() { error = "Android closed the app. Share the item again if you still need it." }
     fun consumeEffect() { pendingEffect = null }
 
     fun submit() = task {
@@ -212,13 +221,14 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         val active = selected(data.kind)?.profile ?: throw UploaderError("Select an SXCU for ${data.kind.title.lowercase()} first.")
         val follow = tasks
         val shortener = selected(Destination.SHORTEN)?.profile
-        var link = uploader.run(active, data, ::ask)
+        var credential = false
+        var link = uploader.run(active, data, ::ask) { credential = true }
         var shortened = data.kind == Destination.SHORTEN
         var warning: String? = null
-        if (follow.shorten && !shortened) {
+        if (follow.shorten && !shortened && !credential) {
             if (shortener == null) warning = "Upload succeeded. No shortener is selected; showing the original URL."
             else try {
-                link = uploader.run(shortener, UploadInput(Destination.SHORTEN, link), ::ask)
+                link = uploader.run(shortener, UploadInput(Destination.SHORTEN, link), ::ask) { credential = true }
                 shortened = true
             } catch (e: CancellationException) {
                 // A cancel in the second stage must not hide a completed upload.
@@ -228,16 +238,20 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
                 warning = "Upload succeeded. Shortening failed: ${e.message}"
             }
         }
+        if (credential) warning = "This URL contains a credential from the request. Automatic actions were skipped."
         result = ResultLink(link, shortened, warning)
-        qr = follow.followUp == FollowUp.QR
-        pendingEffect = AutoEffect(link, follow.copy, follow.followUp == FollowUp.SHARE)
+        qr = !credential && follow.followUp == FollowUp.QR
+        pendingEffect = if (credential) null else AutoEffect(link, follow.copy, follow.followUp == FollowUp.SHARE)
         picked = null; text = ""; url = ""; shareInput = false
     }
     fun shortenResult() = task {
         val current = result ?: return@task
         val shortener = selected(Destination.SHORTEN)?.profile ?: throw UploaderError("Select an SXCU URL shortener first.")
-        val shorter = uploader.run(shortener, UploadInput(Destination.SHORTEN, current.url), ::ask)
-        result = ResultLink(shorter, true)
+        var warning: String? = null
+        val shorter = uploader.run(shortener, UploadInput(Destination.SHORTEN, current.url), ::ask) {
+            warning = "This URL contains a credential from the request."
+        }
+        result = ResultLink(shorter, true, warning)
     }
     fun dismissResult() { result = null; qr = false; pendingEffect = null; error = null }
     fun clearError() { error = null }
@@ -247,7 +261,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         error = null
         busy = true
         work = viewModelScope.launch {
-            try { block() }
+            try { loading.join(); block() }
             catch (e: CancellationException) { throw e }
             catch (e: UploaderError) { error = e.message }
             catch (_: SecurityException) { error = "Android no longer grants access to that file. Select it again." }

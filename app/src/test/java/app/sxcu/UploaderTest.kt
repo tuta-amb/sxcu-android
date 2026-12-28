@@ -120,6 +120,45 @@ class UploaderTest {
         assertTrue(problem?.message.orEmpty().contains("document type"))
     }
 
+    @Test fun explicitParametersOverrideInlineOnesAndRepeatsAggregate() {
+        val p = profile("https://example.org/s?a=1&a=2&b=inline", """"Parameters":{"b":"explicit"},"Body":"Binary"""")
+        assertEquals("1,2", p.parameters["a"])
+        assertEquals("explicit", p.parameters["b"])
+    }
+
+    @Test fun rejectsUnsupportedTokensAtImport() {
+        for (other in listOf(""""URL":"{nope:x}"""", """"Headers":{"a":"%un"}""", """"Arguments":{"a":"%rf{x.txt}"}""")) {
+            assertThrows(UploaderError::class.java) { profile("https://example.org/u", """"Body":"MultipartFormData",$other""") }
+        }
+        profile("https://example.org/u", """"Body":"Binary","URL":"\\{literal\\}{json:url}"""")
+    }
+
+    @Test fun decodesResponsesByByteOrderMark() {
+        val text = "https://example.org/é"
+        for (charset in listOf(Charsets.UTF_8, Charsets.UTF_16LE, Charsets.UTF_16BE, Charsets.UTF_32LE, Charsets.UTF_32BE)) {
+            assertEquals(text, decodeText("\uFEFF$text".toByteArray(charset)))
+        }
+        assertEquals(text, decodeText(text.toByteArray()))
+    }
+
+    @Test fun flagsResultsThatRepeatARequestCredential() = fixture { server ->
+        val p = profile(server.url("/short?api_key=s3cretvalue").toString(), """"RequestMethod":"GET","URL":"{responseurl}"""")
+        server.enqueue(MockResponse(body = "ok"))
+        var flagged = false
+        Uploader().run(p, UploadInput(Destination.TEXT, "x"), ask) { flagged = true }
+        assertTrue(flagged)
+        val clean = profile(server.url("/short?api_key=s3cretvalue").toString(), """"RequestMethod":"GET"""")
+        server.enqueue(MockResponse(body = "https://example.org/done"))
+        flagged = false
+        Uploader().run(clean, UploadInput(Destination.TEXT, "x"), ask) { flagged = true }
+        assertFalse(flagged)
+    }
+
+    @Test fun originShowsSchemeAndNonDefaultPort() {
+        assertEquals("https://example.org", profile("example.org:443/u", """"Body":"Binary"""").originLabel)
+        assertEquals("http://example.org:8080", profile("http://example.org:8080/u", """"Body":"Binary"""").originLabel)
+    }
+
     private fun profile(endpoint: String, other: String) = Profile.parse(
         """{"Version":"21.0.0","RequestURL":${gson.toJson(endpoint)},$other}""")
 

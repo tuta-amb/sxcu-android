@@ -21,6 +21,7 @@ import okio.BufferedSink
 import okio.source
 import java.io.IOException
 import java.io.InputStream
+import java.net.URLDecoder
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -32,10 +33,12 @@ internal data class UploadInput(val kind: Destination, val text: String = "", va
 }
 
 internal class Uploader(private val http: OkHttpClient = client()) {
-    suspend fun run(profile: Profile, input: UploadInput, ask: Ask): String = withContext(Dispatchers.IO) {
+    /** [onCredential] fires when the returned URL repeats a credential that was sent in the request. */
+    suspend fun run(profile: Profile, input: UploadInput, ask: Ask, onCredential: () -> Unit = {}): String = withContext(Dispatchers.IO) {
         try {
             val fname = input.filename
-            var request = buildRequest(profile, input, fname, ask)
+            val secrets = mutableListOf<String>()
+            var request = buildRequest(profile, input, fname, ask, secrets)
             val endpoint = request.url
             if (!endpoint.isHttps || profile.hostLabel == "Dynamic endpoint") {
                 ask(Prompt.Endpoint(origin(endpoint), !endpoint.isHttps))
@@ -65,7 +68,10 @@ internal class Uploader(private val http: OkHttpClient = client()) {
                 throw UploaderError("Server returned HTTP ${reply.status}." + if (detail.isEmpty()) "" else " $detail")
             }
             val value = if (profile.url.isEmpty()) reply.reply.text else expansion.expand(profile.url)
-            httpLink(value) ?: throw UploaderError("The request succeeded, but the SXCU did not return an HTTP(S) URL. Check its URL template before resending.")
+            val link = httpLink(value) ?: throw UploaderError("The request succeeded, but the SXCU did not return an HTTP(S) URL. Check its URL template before resending.")
+            val decoded = runCatching { URLDecoder.decode(link, "UTF-8") }.getOrDefault(link)
+            if (secrets.any { it.length >= 4 && (it in link || it in decoded) }) onCredential()
+            link
         } catch (e: UploaderError) { throw e }
         catch (e: CancellationException) { throw e }
         catch (_: javax.net.ssl.SSLException) { throw UploaderError("Couldn't establish a trusted TLS connection.") }
@@ -74,7 +80,9 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         catch (_: IllegalArgumentException) { throw UploaderError("The SXCU produced an invalid HTTP request.") }
     }
 
-    private suspend fun buildRequest(profile: Profile, input: UploadInput, fname: String, ask: Ask): Request {
+    private suspend fun buildRequest(
+        profile: Profile, input: UploadInput, fname: String, ask: Ask, secrets: MutableList<String>,
+    ): Request {
         val kind = input.kind
         requireConfig(profile.supports(kind), "The selected SXCU does not support ${kind.title.lowercase()}.")
         val file = input.file
@@ -94,11 +102,15 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         }
         val url = base.newBuilder().fragment(null).encodedQuery((listOfNotNull(base.encodedQuery) + inline)
             .filter { it.isNotEmpty() }.joinToString("&").ifEmpty { null }).build()
+        url.queryParameterNames.filter(credentialName::containsMatchIn).forEach { name ->
+            secrets += url.queryParameterValues(name).filterNotNull()
+        }
         val builder = Request.Builder().url(url).header("User-Agent", "SXCU-Android/1.0")
         var overrideType: String? = null
         for ((header, expr) in profile.headers) {
             requireConfig(header.lowercase() !in BLOCKED_HEADERS, "The SXCU attempts to override an HTTP transport header.")
             val value = render(expr)
+            if (credentialName.containsMatchIn(header)) secrets += listOf(value, value.substringAfterLast(' '))
             if (header.equals("Content-Type", true)) overrideType = value else builder.header(header, value)
         }
         val type = overrideType?.toMediaType()
@@ -118,7 +130,9 @@ internal class Uploader(private val http: OkHttpClient = client()) {
                 val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
                 var parts = 0
                 for ((name, expr) in profile.arguments) if (name.isNotEmpty()) {
-                    multipart.addFormDataPart(name, render(expr)); parts++
+                    val value = render(expr)
+                    if (credentialName.containsMatchIn(name)) secrets += value
+                    multipart.addFormDataPart(name, value); parts++
                 }
                 if (profile.fileField.isNotBlank() && kind != Destination.SHORTEN) {
                     multipart.addFormDataPart(profile.fileField, fname, dataBody()); parts++
@@ -132,6 +146,7 @@ internal class Uploader(private val http: OkHttpClient = client()) {
                 val form = ArrayList<String>()
                 for ((name, expr) in profile.arguments) {
                     val value = render(expr)
+                    if (credentialName.containsMatchIn(name)) secrets += value
                     form += percent(name, true) + if (value.isEmpty()) "" else "=${percent(value, true)}"
                 }
                 form.joinToString("&").toByteArray().toRequestBody("application/x-www-form-urlencoded".toMediaType())
@@ -171,7 +186,7 @@ internal class Uploader(private val http: OkHttpClient = client()) {
                                 if (source.read(bytes, minOf(8192L, MAX_REPLY + 1 - bytes.size)) == -1L) break
                             }
                             requireConfig(bytes.size <= MAX_REPLY, "The server response is too large to parse.")
-                            bytes.readUtf8().removePrefix("\uFEFF")
+                            decodeText(bytes.readByteArray())
                         }
                         cont.resume(HttpResult(r.code, Reply(text, r.request.url.toString(), r.headers.toMultimap())))
                     }
@@ -184,6 +199,7 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         private const val MAX_REPLY = 1_048_576L
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val BLOCKED_HEADERS = setOf("host", "content-length", "transfer-encoding", "connection", "proxy-authorization", "upgrade", "te", "trailer")
+        private val credentialName = Regex("key|token|secret|auth|passw|pwd|credential|session|sig", RegexOption.IGNORE_CASE)
         private val bodyFields = Regex("\\{(?:input|filename)}", RegexOption.IGNORE_CASE)
         private val jsonWriter = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
         private fun jsonString(value: String) = jsonWriter.toJson(value)

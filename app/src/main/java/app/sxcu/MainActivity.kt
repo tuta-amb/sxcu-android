@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
         if (!model.hasHandledLaunchIntent) {
             model.hasHandledLaunchIntent = true
             if (savedInstanceState == null) model.receive(intent)
+            else if (intent.action == Intent.ACTION_SEND) model.shareWasCleared()
         }
         setContent {
             val dark = isSystemInDarkTheme()
@@ -69,7 +70,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         model.receive(intent)
     }
 
@@ -187,7 +187,7 @@ private fun ScrollPage(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
     Section("Destinations") {
-        if (vm.profiles.isEmpty()) {
+        if (vm.profilesLoaded && vm.profiles.isEmpty()) {
             FilledTonalButton(onClick = { vm.managing = true }, enabled = !vm.busy) { Text("Import SXCU") }
         } else {
             Destination.entries.forEach { kind -> DestinationPicker(vm, kind) }
@@ -243,7 +243,13 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
                 }
             }
             val target = vm.selected(kind)?.profile
-            if (target != null) Text("To ${target.name} · ${target.hostLabel}", style = MaterialTheme.typography.bodyMedium)
+            if (target != null) {
+                Text("To ${target.name} · ${target.originLabel}", style = MaterialTheme.typography.bodyMedium)
+                val shortener = vm.selected(Destination.SHORTEN)?.profile
+                if (vm.tasks.shorten && kind != Destination.SHORTEN && shortener != null) {
+                    Text("Result URL goes to ${shortener.name} · ${shortener.originLabel}", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             else Text("Choose a destination for ${kind.title.lowercase()}.", style = MaterialTheme.typography.bodyMedium)
             val ready = when (vm.tab) { InputTab.FILE -> vm.picked != null; InputTab.TEXT -> vm.text.isNotEmpty(); InputTab.URL -> vm.url.isNotBlank() }
             Button(onClick = vm::submit, enabled = ready && target != null && !vm.busy, modifier = Modifier.fillMaxWidth()) {
@@ -269,7 +275,7 @@ private fun DestinationPicker(vm: AppModel, kind: Destination) {
                 DropdownMenuItem(text = { Text("Not selected") }, onClick = { vm.choose(kind, null); expanded = false })
                 choices.forEach { record ->
                     DropdownMenuItem(text = {
-                        Column { Text(record.profile.name); Text(record.profile.hostLabel, style = MaterialTheme.typography.bodySmall) }
+                        Column { Text(record.profile.name); Text(record.profile.originLabel, style = MaterialTheme.typography.bodySmall) }
                     }, onClick = { vm.choose(kind, record.id); expanded = false })
                 }
             }
@@ -302,7 +308,7 @@ private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRe
     if (vm.profiles.isEmpty()) Text("Only import SXCU files you trust.")
     vm.profiles.forEach { record ->
         Section(record.profile.name) {
-            Text(record.profile.hostLabel, style = MaterialTheme.typography.bodyMedium)
+            Text(record.profile.originLabel, style = MaterialTheme.typography.bodyMedium)
             Text(Destination.entries.filter(record.profile::preferred).ifEmpty {
                 Destination.entries.filter(record.profile::supports)
             }.joinToString(" · ") { it.title }, style = MaterialTheme.typography.bodySmall)
@@ -327,6 +333,10 @@ private fun ResultScreen(vm: AppModel, result: ResultLink, copy: (String) -> Uni
     }
     OutlinedButton(onClick = vm::shortenResult, enabled = !vm.busy && !result.shortened && vm.selected(Destination.SHORTEN) != null,
         modifier = Modifier.fillMaxWidth()) { Text("Replace with shortened URL") }
+    val shortener = vm.selected(Destination.SHORTEN)?.profile
+    if (!result.shortened && shortener != null) {
+        Text("Shortening sends this URL to ${shortener.originLabel}", style = MaterialTheme.typography.bodySmall)
+    }
     TextButton(onClick = vm::dismissResult, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Done") }
 }
 
@@ -338,7 +348,7 @@ private fun PromptDialog(prompt: Prompt, respond: (String?) -> Unit) {
                 TextButton(onClick = { respond(option) }, modifier = Modifier.fillMaxWidth()) { Text(option) }
             } } }, confirmButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
         is Prompt.Input -> {
-            var value by rememberSaveable(prompt) { mutableStateOf(prompt.initial) }
+            var value by remember(prompt) { mutableStateOf(prompt.initial) }
             AlertDialog(onDismissRequest = { respond(null) }, title = { Text(prompt.title.take(200)) },
                 text = { OutlinedTextField(value, { if (it.length <= 16384) value = it }, label = { Text("Value") }) },
                 confirmButton = { TextButton(onClick = { respond(value) }) { Text("Continue") } },
@@ -347,6 +357,10 @@ private fun PromptDialog(prompt: Prompt, respond: (String?) -> Unit) {
         is Prompt.Output -> AlertDialog(onDismissRequest = { respond("") }, title = { Text(prompt.title.take(200)) },
             text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(prompt.message.take(8192)) } },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Close") } })
+        is Prompt.Change -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Change destination?") },
+            text = { Text("${prompt.from} → ${prompt.to}") },
+            confirmButton = { TextButton(onClick = { respond("") }) { Text("Replace") } },
+            dismissButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
         is Prompt.Endpoint -> AlertDialog(onDismissRequest = { respond(null) },
             title = { Text(if (prompt.insecure) "Send over unencrypted HTTP?" else "Confirm upload destination") },
             text = { Text("Send to ${prompt.origin}?" + if (prompt.insecure) " Anyone on the network may be able to read this request." else "") },

@@ -3,6 +3,7 @@ package app.sxcu
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.Strictness
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLDecoder
 import java.util.Locale
@@ -29,6 +30,12 @@ internal class Profile(
         ?.takeUnless { endpoint.substringBefore('/', "").contains('{') ||
             endpoint.substringAfter("://", endpoint).substringBefore('/').substringBefore('?').contains('{') }
         ?: "Dynamic endpoint"
+
+    /** Scheme, host and any non-default port, for showing where a request goes. */
+    val originLabel: String = requestPrefix(endpoint).toHttpUrlOrNull()?.takeIf { hostLabel != "Dynamic endpoint" }?.let {
+        val host = if (':' in it.host) "[${it.host}]" else it.host
+        "${it.scheme}://$host" + if (it.port == HttpUrl.defaultPort(it.scheme)) "" else ":${it.port}"
+    } ?: "Dynamic endpoint"
 
     fun preferred(kind: Destination): Boolean = kind in flags
 
@@ -91,14 +98,29 @@ internal class Profile(
                 inline.getOrPut(key) { mutableListOf() }.add(value)
             }
             inline.forEach { (key, values) -> parameters.putIfAbsent(key, values.joinToString(",")) }
+            val body1 = string("Data")
+            val templates = listOf(endpoint, string("URL"), string("ErrorMessage")) + parameters.values +
+                fields("Headers").values + fields("Arguments").values
+            templates.forEach(::checkFunctions)
+            (templates + body1).forEach(::checkNameTokens)
             val display = string("Name").trim().ifEmpty {
                 requestPrefix(parts.first).toHttpUrlOrNull()?.host ?: "Unnamed uploader"
             }
             return Profile(display, method, parts.first, parameters, fields("Headers"), body, fields("Arguments"),
-                string("FileFormName"), string("Data"), string("URL"), string("ErrorMessage"), flags).also { profile ->
+                string("FileFormName"), body1, string("URL"), string("ErrorMessage"), flags).also { profile ->
                 requireConfig(Destination.entries.any(profile::supports), "No supported destination matches this request format.")
             }
         }
+        private val escapes = Regex("""\\.""")
+        private val call = Regex("""\{([^{}:|]*)""")
+        private val functions = setOf("base64", "filename", "header", "input", "inputbox", "prompt", "json",
+            "outputbox", "random", "regex", "response", "responseurl", "select", "xml")
+        private val desktopTokens = Regex("%(?:uln|un|cn|pn|rf)")
+        private fun checkFunctions(template: String) = call.findAll(template.replace(escapes, "")).forEach {
+            requireConfig(it.groupValues[1].lowercase(Locale.ROOT) in functions, "This SXCU uses an unsupported template function.")
+        }
+        private fun checkNameTokens(template: String) = requireConfig(
+            !desktopTokens.containsMatchIn(template.replace(escapes, "")), "This SXCU uses a desktop-only name token.")
         private inline fun <reified T : Enum<T>> enumValue(s: String, default: T): T =
             if (s.isEmpty()) default else s.toIntOrNull()?.let { enumValues<T>().getOrNull(it) }
                 ?: enumValues<T>().find { it.name.equals(s, true) }
@@ -126,6 +148,19 @@ internal class Profile(
                 s.substring(0, query) to s.substring(query + 1, end)
         }
     }
+}
+
+/** Honors a UTF-32, UTF-16 or UTF-8 byte order mark like .NET's StreamReader; UTF-8 otherwise. */
+internal fun decodeText(data: ByteArray): String {
+    fun starts(vararg mark: Int) = data.size >= mark.size && mark.indices.all { data[it] == mark[it].toByte() }
+    val charset = when {
+        starts(0xff, 0xfe, 0, 0) -> Charsets.UTF_32LE
+        starts(0, 0, 0xfe, 0xff) -> Charsets.UTF_32BE
+        starts(0xff, 0xfe) -> Charsets.UTF_16LE
+        starts(0xfe, 0xff) -> Charsets.UTF_16BE
+        else -> Charsets.UTF_8
+    }
+    return String(data, charset).removePrefix("\uFEFF")
 }
 
 internal fun requestPrefix(url: String): String = when {

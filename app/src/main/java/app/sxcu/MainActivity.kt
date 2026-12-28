@@ -167,7 +167,7 @@ private fun UploaderApp(
     }
     delete?.let { record ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text("Delete SXCU?") },
-            text = { Text("${record.profile.name} will be removed from this app. The original file is unchanged.") },
+            text = { Text("${record.profile.name} will be removed from the app.") },
             confirmButton = { TextButton(onClick = { delete = null; vm.delete(record.id) }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { delete = null }) { Text("Cancel") } })
     }
@@ -188,7 +188,6 @@ private fun ScrollPage(content: @Composable ColumnScope.() -> Unit) {
 private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
     Section("Destinations") {
         if (vm.profiles.isEmpty()) {
-            Text("Import a ShareX .sxcu file to get started.", style = MaterialTheme.typography.bodyMedium)
             FilledTonalButton(onClick = { vm.managing = true }, enabled = !vm.busy) { Text("Import SXCU") }
         } else {
             Destination.entries.forEach { kind -> DestinationPicker(vm, kind) }
@@ -245,7 +244,7 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
             }
             val target = vm.selected(kind)?.profile
             if (target != null) Text("To ${target.name} · ${target.hostLabel}", style = MaterialTheme.typography.bodyMedium)
-            else Text("No destination selected for ${kind.title.lowercase()}.", style = MaterialTheme.typography.bodyMedium)
+            else Text("Choose a destination for ${kind.title.lowercase()}.", style = MaterialTheme.typography.bodyMedium)
             val ready = when (vm.tab) { InputTab.FILE -> vm.picked != null; InputTab.TEXT -> vm.text.isNotEmpty(); InputTab.URL -> vm.url.isNotBlank() }
             Button(onClick = vm::submit, enabled = ready && target != null && !vm.busy, modifier = Modifier.fillMaxWidth()) {
                 Text(if (vm.tab == InputTab.URL) "Shorten URL" else "Upload")
@@ -300,7 +299,7 @@ private fun TaskSwitch(label: String, value: Boolean, enabled: Boolean, onChange
 @Composable
 private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRecord) -> Unit) = ScrollPage {
     Button(onClick = { import(null) }, modifier = Modifier.fillMaxWidth(), enabled = !vm.busy) { Text("Import SXCU") }
-    if (vm.profiles.isEmpty()) Text("No profiles yet. Only import SXCU files you trust; they can contain credentials and choose where uploads go.")
+    if (vm.profiles.isEmpty()) Text("Only import SXCU files you trust.")
     vm.profiles.forEach { record ->
         Section(record.profile.name) {
             Text(record.profile.hostLabel, style = MaterialTheme.typography.bodyMedium)

@@ -90,7 +90,7 @@ try:
     node('After upload tasks')
     screenshot('01-empty-home')
     tap('Manage SXCU')
-    node('No profiles yet. Only import SXCU files you trust; they can contain credentials and choose where uploads go.')
+    node('Only import SXCU files you trust.')
     screenshot('02-empty-profiles')
     adb('shell', 'am', 'force-stop', PKG)
     prefs()

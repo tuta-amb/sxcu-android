@@ -64,6 +64,8 @@ def node(label):
                     adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
         time.sleep(.5)
     screenshot('failure')
+    print(adb('logcat', '-d', '-b', 'crash', '-t', '200').decode(errors='replace'), flush=True)
+    print(adb('logcat', '-d', '-t', '300', 'AndroidRuntime:E', 'ActivityTaskManager:I', 'ActivityManager:I', '*:S').decode(errors='replace'), flush=True)
     raise AssertionError(f'{label!r} not visible: {[n.get("text") for n in available if n.get("text")]}')
 
 def tap(label):
@@ -99,7 +101,7 @@ adb('shell', 'wm', 'size', '1080x2160')
 adb('shell', 'wm', 'density', '420')
 adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}')
 try:
-    adb('shell', 'am', 'start', '-n', COMPONENT)
+    print(adb('shell', 'am', 'start', '-W', '-n', COMPONENT).decode(errors='replace'), flush=True)
     node('After upload tasks')
     node('Import SXCU')
     screenshot('01-empty-home')

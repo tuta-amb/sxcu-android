@@ -200,7 +200,8 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val BLOCKED_HEADERS = setOf("host", "content-length", "transfer-encoding", "connection", "proxy-authorization", "upgrade", "te", "trailer")
         private val credentialName = Regex("key|token|secret|auth|passw|pwd|credential|session|sig", RegexOption.IGNORE_CASE)
-        private val bodyFields = Regex("\\{(?:input|filename)}", RegexOption.IGNORE_CASE)
+        // Android's ICU engine, unlike the JVM running unit tests, rejects a bare closing brace.
+        private val bodyFields = Regex("\\{(?:input|filename)\\}", RegexOption.IGNORE_CASE)
         private val jsonWriter = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
         private fun jsonString(value: String) = jsonWriter.toJson(value)
         private fun origin(url: HttpUrl) = url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().removeSuffix("/")

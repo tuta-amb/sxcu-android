@@ -158,7 +158,7 @@ internal fun percent(value: String, form: Boolean = false): String = buildString
     }
 }
 
-private val nameTokens = Regex("""\\.|%(?:radjective|ranimal|remoji|(?:rna|rn|ra|rx|rX|rf)(?:\{[^}]*})?|unix|width|height|mon2|mon|guid|GUID|yy|mo|mi|ms|wy|w2|pm|uln|un|cn|d|y|h|s|w|n)""")
+private val nameTokens = Regex("""\\.|%(?:radjective|ranimal|remoji|(?:rna|rn|ra|rx|rX|rf)(?:\{[^\}]*\})?|unix|width|height|mon2|mon|guid|GUID|yy|mo|mi|ms|wy|w2|pm|uln|un|cn|d|y|h|s|w|n)""")
 internal fun nameTokens(source: String, time: ZonedDateTime, escaped: Boolean): String = nameTokens.replace(source) { match ->
     val token = match.value
     if (token.startsWith('\\')) return@replace if (escaped) token else token

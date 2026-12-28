@@ -112,7 +112,7 @@ internal class Profile(
             }
         }
         private val escapes = Regex("""\\.""")
-        private val call = Regex("""\{([^{}:|]*)""")
+        private val call = Regex("""\{([^\{\}:|]*)""")
         private val functions = setOf("base64", "filename", "header", "input", "inputbox", "prompt", "json",
             "outputbox", "random", "regex", "response", "responseurl", "select", "xml")
         private val desktopTokens = Regex("%(?:uln|un|cn|pn|rf)")

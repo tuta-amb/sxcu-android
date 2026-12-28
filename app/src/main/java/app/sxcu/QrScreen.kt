@@ -1,5 +1,6 @@
 package app.sxcu
 
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -20,13 +21,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.google.zxing.EncodeHintType
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.WriterException
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QrScreen(url: String, window: Window, close: () -> Unit) {
-    val qr = remember(url) { runCatching { qrBitmap(url) }.getOrNull() }
+    val encoded = remember(url) { runCatching { qrBitmap(url) } }
+    val qr = encoded.getOrNull()
     if (qr != null) LifecycleResumeEffect(window) {
         val oldBrightness = window.attributes.screenBrightness
         val oldMode = window.colorMode
@@ -45,24 +48,28 @@ internal fun QrScreen(url: String, window: Window, close: () -> Unit) {
     }
     Scaffold(topBar = { TopAppBar(title = { Text("QR code") }, navigationIcon = { TextButton(onClick = close) { Text("Back") } }) }) { inset ->
         Box(Modifier.fillMaxSize().padding(inset).padding(12.dp), contentAlignment = Alignment.Center) {
-            if (qr == null) Text("This URL is too long for a QR code. Shorten it first.")
-            else AndroidView(factory = { context ->
-                object : View(context) {
-                    private val paint = Paint().apply { isFilterBitmap = false }
-                    private val dest = Rect()
-                    init { contentDescription = "QR code for the result URL" }
-                    override fun onDraw(canvas: Canvas) {
-                        // Match edges to whole device pixels and retain the four-module quiet zone.
-                        val scale = (minOf(width, height) / qr.width).coerceAtLeast(1)
-                        val size = scale * qr.width
-                        val x = (width - size) / 2
-                        val y = (height - size) / 2
-                        dest.set(x, y, x + size, y + size)
-                        canvas.drawBitmap(qr, null, dest, paint)
-                    }
-                }
-            }, modifier = Modifier.fillMaxSize())
+            if (qr == null) Text(if (encoded.exceptionOrNull() is WriterException) "This URL is too long for a QR code. Shorten it first."
+                else "Couldn't draw the QR code.")
+            else AndroidView(factory = ::QrView, update = { it.bitmap = qr }, modifier = Modifier.fillMaxSize())
         }
+    }
+}
+
+private class QrView(context: Context) : View(context) {
+    var bitmap: Bitmap? = null
+        set(value) { field = value; invalidate() }
+    private val paint = Paint().apply { isFilterBitmap = false }
+    private val dest = Rect()
+    init { contentDescription = "QR code for the result URL" }
+    override fun onDraw(canvas: Canvas) {
+        val qr = bitmap ?: return
+        val space = minOf(width, height)
+        // Whole device pixels per module when they fit. A tiny window shrinks instead of cropping the quiet zone.
+        val size = if (space >= qr.width) space / qr.width * qr.width else space
+        val x = (width - size) / 2
+        val y = (height - size) / 2
+        dest.set(x, y, x + size, y + size)
+        canvas.drawBitmap(qr, null, dest, paint)
     }
 }
 
@@ -75,7 +82,8 @@ private fun qrBitmap(url: String): Bitmap {
         if (qr.get(i % qr.width, i / qr.width)) android.graphics.Color.BLACK else android.graphics.Color.WHITE
     }
     val bitmap = Bitmap.createBitmap(pixels, qr.width, qr.height, Bitmap.Config.ARGB_8888)
-    if (Build.VERSION.SDK_INT >= 34) {
+    // The SDR bitmap still scans if the device rejects the HDR gain map.
+    if (Build.VERSION.SDK_INT >= 34) runCatching {
         val mask = Bitmap.createBitmap(pixels, qr.width, qr.height, Bitmap.Config.ARGB_8888)
         bitmap.gainmap = Gainmap(mask).apply {
             setRatioMin(1f, 1f, 1f)

@@ -86,6 +86,7 @@ internal class Template(
 
 private fun json(source: String, path: String): String {
     if (source.isEmpty() || path.isEmpty()) return ""
+    requireConfig(path.length <= 4096, "The SXCU JSONPath is too long.")
     val query = when {
         path == "$" || path.startsWith("$.") || path.startsWith("$[") -> path
         path.startsWith("[") -> "$$path"
@@ -105,6 +106,7 @@ private fun json(source: String, path: String): String {
 
 private fun xml(source: String, path: String): String {
     if (source.isEmpty() || path.isEmpty()) return ""
+    requireConfig(path.length <= 4096, "The SXCU XPath is too long.")
     requireConfig(!source.contains("<!DOCTYPE"), "XML document type declarations are not allowed.")
     return try {
         val builder = DocumentBuilderFactory.newInstance().newDocumentBuilder()
@@ -155,7 +157,7 @@ internal fun percent(value: String, form: Boolean = false): String = buildString
     }
 }
 
-private val nameTokens = Regex("\\\\.|%(?:radjective|ranimal|remoji|unix|width|height|mon2|mon|guid|GUID|rna|rn|ra|rx|rX|rf|yy|mo|mi|ms|wy|w2|pm|un|uln|cn|d|y|h|s|w|n)(?:\\{[^}]*})?")
+private val nameTokens = Regex("""\\.|%(?:radjective|ranimal|remoji|(?:rna|rn|ra|rx|rX|rf)(?:\{[^}]*})?|unix|width|height|mon2|mon|guid|GUID|yy|mo|mi|ms|wy|w2|pm|uln|un|cn|d|y|h|s|w|n)""")
 internal fun nameTokens(source: String, time: ZonedDateTime, escaped: Boolean): String = nameTokens.replace(source) { match ->
     val token = match.value
     if (token.startsWith('\\')) return@replace if (escaped) token else token

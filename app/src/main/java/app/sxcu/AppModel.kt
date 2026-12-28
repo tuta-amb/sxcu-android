@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
@@ -86,9 +87,11 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     }
     private suspend fun store(next: List<ProfileRecord>) {
         val json = com.google.gson.JsonObject().apply { next.forEach { addProperty(it.id, it.raw) } }.toString()
-        val saved = withContext(Dispatchers.IO) { prefs.edit().putString("profiles", json).commit() }
-        requireConfig(saved, "Couldn't save profiles to device storage.")
-        profiles = next
+        withContext(NonCancellable) {
+            val saved = withContext(Dispatchers.IO) { prefs.edit().putString("profiles", json).commit() }
+            requireConfig(saved, "Couldn't save profiles to device storage.")
+            profiles = next
+        }
     }
     fun import(uri: Uri, replace: String?) = task {
         val record = withContext(Dispatchers.IO) {
@@ -118,7 +121,8 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         } else {
             requireConfig(profiles.size < 40, "Remove an existing SXCU before importing more than 40 profiles.")
             store(profiles + record)
-            Destination.entries.filter { selection[it] == null && record.profile.supports(it) }.forEach { choose(it, record.id) }
+            Destination.entries.filter { selection[it] == null && record.profile.preferred(it) && record.profile.supports(it) }
+                .forEach { choose(it, record.id) }
         }
     }
     fun delete(id: String) = task {
@@ -161,8 +165,9 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             val stream = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
             val item = intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)
-            val uri = stream ?: item?.uri
+            val uri = stream?.takeIf { it.scheme == "content" } ?: item?.uri?.takeIf { it.scheme == "content" }
             val shared = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: item?.text)?.toString()
+                ?: item?.uri?.toString()?.let(::httpLink)
             when {
                 uri != null -> setFile(describe(uri, intent.type))
                 !shared.isNullOrBlank() -> {

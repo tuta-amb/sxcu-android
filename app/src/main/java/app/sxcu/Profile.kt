@@ -30,7 +30,9 @@ internal class Profile(
             endpoint.substringAfter("://", endpoint).substringBefore('/').substringBefore('?').contains('{') }
         ?: "Dynamic endpoint"
 
-    fun supports(kind: Destination): Boolean = (flags.isEmpty() || kind in flags) && when (kind) {
+    fun preferred(kind: Destination): Boolean = kind in flags
+
+    fun supports(kind: Destination): Boolean = when (kind) {
         Destination.IMAGE, Destination.FILE -> method != Method.GET &&
             (body == Body.Binary || (body == Body.MultipartFormData && fileField.isNotBlank()))
         Destination.TEXT -> method != Method.GET || body == Body.None
@@ -82,10 +84,13 @@ internal class Profile(
             // ShareX treats inline query pairs as parameters; explicit Parameters takes priority.
             val parameters = LinkedHashMap(fields("Parameters"))
             val parts = splitEndpoint(endpoint)
+            val inline = linkedMapOf<String, MutableList<String>>()
             parts.second?.split('&')?.filter { it.isNotEmpty() }?.forEach { pair ->
                 val key = queryDecode(pair.substringBefore('='))
-                if (key !in parameters) parameters[key] = queryDecode(pair.substringAfter('=', ""))
+                val value = queryDecode(pair.substringAfter('=', ""))
+                inline.getOrPut(key) { mutableListOf() }.add(value)
             }
+            inline.forEach { (key, values) -> parameters.putIfAbsent(key, values.joinToString(",")) }
             val display = string("Name").trim().ifEmpty {
                 requestPrefix(parts.first).toHttpUrlOrNull()?.host ?: "Unnamed uploader"
             }

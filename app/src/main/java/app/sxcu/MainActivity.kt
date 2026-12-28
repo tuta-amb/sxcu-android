@@ -258,7 +258,7 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
 @Composable
 private fun DestinationPicker(vm: AppModel, kind: Destination) {
     val active = vm.selected(kind)
-    val choices = vm.profiles.filter { it.profile.supports(kind) }
+    val choices = vm.profiles.filter { it.profile.supports(kind) }.sortedByDescending { it.profile.preferred(kind) }
     var expanded by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(kind.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
@@ -304,7 +304,9 @@ private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRe
     vm.profiles.forEach { record ->
         Section(record.profile.name) {
             Text(record.profile.hostLabel, style = MaterialTheme.typography.bodyMedium)
-            Text(Destination.entries.filter(record.profile::supports).joinToString(" · ") { it.title }, style = MaterialTheme.typography.bodySmall)
+            Text(Destination.entries.filter(record.profile::preferred).ifEmpty {
+                Destination.entries.filter(record.profile::supports)
+            }.joinToString(" · ") { it.title }, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = { import(record.id) }, enabled = !vm.busy) { Text("Replace file") }
                 TextButton(onClick = { delete(record) }, enabled = !vm.busy) { Text("Delete") }

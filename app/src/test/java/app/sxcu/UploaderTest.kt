@@ -14,7 +14,8 @@ class UploaderTest {
     @Test fun numericAndStringDestinationsAndLegacyRejection() {
         val p = profile("https://example.org/upload", """"DestinationType": 5,"Body":1,"FileFormName":"upload"""")
         assertTrue(p.supports(Destination.IMAGE)); assertTrue(p.supports(Destination.FILE))
-        assertFalse(p.supports(Destination.TEXT)); assertFalse(p.supports(Destination.SHORTEN))
+        assertFalse(p.preferred(Destination.TEXT)); assertTrue(p.supports(Destination.TEXT))
+        assertFalse(p.preferred(Destination.SHORTEN)); assertTrue(p.supports(Destination.SHORTEN))
         assertThrows(UploaderError::class.java) { Profile.parse("""{"Version":"13.7.1","RequestURL":"a.test"}""") }
     }
 

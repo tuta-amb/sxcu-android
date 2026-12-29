@@ -400,9 +400,13 @@ private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRe
 }
 
 @Composable
-internal fun ActionIcon(icon: Int, label: String, action: () -> Unit, enabled: Boolean = true, glyphSize: Int = 24) {
+internal fun ActionIcon(icon: Int, label: String, action: () -> Unit, enabled: Boolean = true,
+    glyphSize: Int = 24, insetX: Int = 0, insetY: Int = 0,
+) {
     IconButton(onClick = action, enabled = enabled) {
-        Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(glyphSize.dp))
+        // Tighten the visible group without shrinking the button's touch target.
+        Icon(painterResource(icon), contentDescription = label,
+            modifier = Modifier.offset(insetX.dp, insetY.dp).size(glyphSize.dp))
     }
 }
 
@@ -415,15 +419,15 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
         val running = item.phase
         Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, border = oledBorder(),
             color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.padding(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(item.title, modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (running == null) {
                         if (link != null && !link.shortened && vm.selected(Destination.SHORTEN) != null) {
-                            ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(item.id) }, !vm.busy, glyphSize = 20)
+                            ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(item.id) }, !vm.busy, glyphSize = 20, insetX = 9, insetY = 2)
                         }
-                        ActionIcon(R.drawable.ic_trash, "Dismiss ${item.title}", { vm.dismissItem(item.id) }, !vm.busy, glyphSize = 20)
+                        ActionIcon(R.drawable.ic_trash, "Dismiss ${item.title}", { vm.dismissItem(item.id) }, !vm.busy, glyphSize = 20, insetY = 2)
                     }
                 }
                 if (running != null) {
@@ -453,9 +457,9 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                         if (showUrl) AlertDialog(onDismissRequest = { showUrl = false }, title = { Text("URL") },
                             text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(link.url) } },
                             confirmButton = { TextButton(onClick = { showUrl = false }) { Text("Close") } })
-                        ActionIcon(R.drawable.ic_qr, "QR code", { vm.qr = item.id }, !vm.busy, glyphSize = 17)
-                        ActionIcon(R.drawable.ic_share, "Share", { share(link.url) }, !vm.busy, glyphSize = 17)
-                        ActionIcon(R.drawable.ic_copy, "Copy URL", { copy(link.url) }, glyphSize = 17)
+                        ActionIcon(R.drawable.ic_qr, "QR code", { vm.qr = item.id }, !vm.busy, glyphSize = 17, insetX = 14, insetY = -2)
+                        ActionIcon(R.drawable.ic_share, "Share", { share(link.url) }, !vm.busy, glyphSize = 17, insetX = 7, insetY = -2)
+                        ActionIcon(R.drawable.ic_copy, "Copy URL", { copy(link.url) }, glyphSize = 17, insetY = -2)
                     }
                     link.warning?.let { Text(it, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }

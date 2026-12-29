@@ -30,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -441,8 +442,11 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                             ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(item.id) }, !vm.busy)
                         }
                         var showUrl by remember(link.url) { mutableStateOf(false) }
-                        TextButton(onClick = { showUrl = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text(link.url, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                        Box(Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clickable(role = Role.Button, onClickLabel = "Show full URL") { showUrl = true }
+                            .padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                            Text(link.url, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
                         }
                         if (showUrl) AlertDialog(onDismissRequest = { showUrl = false }, title = { Text("URL") },
                             text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(link.url) } },

@@ -2,7 +2,6 @@
 import collections
 import http.server
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -16,6 +15,9 @@ COMPONENT = f'{PKG}/.MainActivity'
 PORT = 18765
 ORIGIN = f'http://127.0.0.1:{PORT}'
 COUNTS = collections.Counter()
+BATCH = threading.Barrier(2, timeout=20)
+READY = threading.Event()
+RELEASE_BATCH = threading.Event()
 DEST = Path('screens')
 DEST.mkdir(exist_ok=True)
 
@@ -23,6 +25,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         COUNTS[self.path] += 1
         received = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path == '/batch':
+            assert received in (b'A' * 81920, b'B' * 122880), len(received)
+            BATCH.wait()  # Both uploads must reach the server before either gets a response.
+            READY.set()
+            assert RELEASE_BATCH.wait(60)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'https://cdn.example.org/' + received[:1].lower())
+            return
         assert json.loads(received) == {'text': 'sxcu-smoke-test'}, received
         self.send_response(200)
         self.end_headers()
@@ -83,18 +94,20 @@ def screenshot(name):
     assert png.startswith(b'\x89PNG')
     (DEST / f'{name}.png').write_bytes(png)
 
-def prefs():
+def prefs(batch=False):
     # Seed only dummy import results. The picker/sandbox import path is separate.
     upload = {'Version': '21.0.0', 'Name': 'Local fixture', 'DestinationType': 'TextUploader',
               'RequestURL': ORIGIN + '/upload', 'Body': 'JSON', 'Data': '{"text":"{input}"}', 'URL': '{json:url}'}
     shorten = {'Version': '21.0.0', 'Name': 'Local shortener', 'DestinationType': 'URLShortener',
                'RequestURL': ORIGIN + '/shorten', 'RequestMethod': 'GET', 'Parameters': {'url': '{input}'}}
+    files = {'Version': '21.0.0', 'Name': 'Files fixture', 'DestinationType': 'FileUploader',
+             'RequestURL': ORIGIN + '/batch', 'Body': 'Binary'}
     root = ET.Element('map')
-    for name, value in {'profiles': json.dumps({'fixture': json.dumps(upload), 'short': json.dumps(shorten)}),
-                        'dest_TEXT': 'fixture', 'dest_SHORTEN': 'short'}.items():
+    for name, value in {'profiles': json.dumps({'fixture': json.dumps(upload), 'short': json.dumps(shorten), 'files': json.dumps(files)}),
+                        'dest_TEXT': 'fixture', 'dest_SHORTEN': 'short', 'dest_FILE': 'files'}.items():
         ET.SubElement(root, 'string', name=name).text = value
-    ET.SubElement(root, 'boolean', name='shorten', value='true')
-    ET.SubElement(root, 'string', name='follow_up').text = 'QR'
+    ET.SubElement(root, 'boolean', name='shorten', value=str(not batch).lower())
+    ET.SubElement(root, 'string', name='follow_up').text = 'NONE' if batch else 'QR'
     cmd = f"run-as {PKG} sh -c 'mkdir -p shared_prefs && cat > shared_prefs/uploaders.xml'"
     adb('shell', cmd, data=ET.tostring(root, encoding='utf-8', xml_declaration=True))
 
@@ -135,7 +148,41 @@ try:
     node('https://s.example.org/z')
     screenshot('06-result')
     assert COUNTS == {'/upload': 1, '/shorten': 1}, COUNTS
-    print('Emulator smoke passed: incoming text waits for user, uploads once, shortens once, automatic QR and result link.')
+    print('Single upload and QR passed.')
+    adb('shell', 'am', 'force-stop', PKG)
+    prefs(batch=True)
+    for name, content in [('alpha.txt', b'A' * 81920), ('bravo.txt', b'B' * 122880)]:
+        location = Path('/tmp') / name
+        location.write_bytes(content)
+        adb('push', str(location), '/sdcard/Download/' + name)
+    adb('shell', 'am', 'start', '-n', COMPONENT, '-a', 'android.intent.action.SEND', '-t', 'text/plain',
+        '--es', 'android.intent.extra.TEXT', 'batch-input')
+    node('Shared to SXCU')
+    tap('File')
+    tap('Choose files')
+    # DocumentsUI starts in Recent; the pushed fixture files are in Downloads.
+    tap('Show roots')
+    tap('Downloads')
+    bounds = [int(i) for i in re.findall(r'\d+', node('alpha.txt').get('bounds'))]
+    x, y = (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
+    adb('shell', 'input', 'swipe', str(x), str(y), str(x), str(y), '800')
+    tap('bravo.txt')
+    tap('Open')
+    node('alpha.txt')
+    node('bravo.txt')
+    tap('Upload')
+    for _ in range(2):
+        node('Send over unencrypted HTTP?')
+        tap('Send')
+    assert READY.wait(25), 'Two simultaneous uploads did not reach the server'
+    node('alpha.txt'); node('bravo.txt')
+    screenshot('07-progress')
+    RELEASE_BATCH.set()
+    node('https://cdn.example.org/a'); node('https://cdn.example.org/b')
+    assert COUNTS == {'/upload': 1, '/shorten': 1, '/batch': 2}, COUNTS
+    screenshot('08-batch-results')
+    print('Two file uploads overlapped and returned the right labeled URLs.')
 finally:
+    RELEASE_BATCH.set()
     server.shutdown()
     adb('reverse', '--remove', f'tcp:{PORT}')

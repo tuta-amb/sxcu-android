@@ -8,7 +8,7 @@ if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then
 fi
 git merge-base --is-ancestor "$GITHUB_SHA" HEAD
 mkdir -p docs/screenshots
-for capture in 01-empty-home 02-empty-profiles 03-profiles 04-shared-input 05-qr 06-result; do
+for capture in 01-empty-home 02-empty-profiles 03-profiles 04-shared-input 05-qr 06-result 07-progress 08-batch-results; do
   source="generated-screens/$capture.png"
   test -s "$source"
   test "$(od -An -tx1 -N8 "$source" | tr -d ' \n')" = '89504e470d0a1a0a'

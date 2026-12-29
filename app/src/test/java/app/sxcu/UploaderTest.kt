@@ -7,6 +7,10 @@ import okhttp3.Headers
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 class UploaderTest {
     private val ask: Ask = { check(it is Prompt.Endpoint); "" }
@@ -157,6 +161,48 @@ class UploaderTest {
     @Test fun originShowsSchemeAndNonDefaultPort() {
         assertEquals("https://example.org", profile("example.org:443/u", """"Body":"Binary"""").originLabel)
         assertEquals("http://example.org:8080", profile("http://example.org:8080/u", """"Body":"Binary"""").originLabel)
+    }
+
+    @Test fun progressReportsBytesWrittenWithKnownAndUnknownSize() = fixture { server ->
+        val bytes = ByteArray(20_001) { (it % 251).toByte() }
+        for (length in listOf(bytes.size.toLong(), -1L)) {
+            val p = profile(server.url("/file").toString(), """"Body":"Binary"""")
+            server.enqueue(MockResponse(body = "https://example.org/done"))
+            val seen = Collections.synchronizedList(mutableListOf<Transfer>())
+            Uploader().run(p, UploadInput(Destination.FILE, file = UploadFile("x", null, length) { ByteArrayInputStream(bytes) }, ),
+                ask, progress = { seen.add(it) })
+            assertEquals(0L, seen.first().sent)
+            assertEquals(bytes.size.toLong(), seen.last().sent)
+            assertEquals(length.takeIf { it >= 0 }, seen.last().total)
+            assertEquals(if (length >= 0) 1f else null, seen.last().fraction)
+            assertArrayEquals(bytes, checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)?.body).toByteArray())
+        }
+    }
+
+    @Test fun simultaneousStreamsRemainDistinct() = fixture { server ->
+        server.enqueue(MockResponse.Builder().body("https://example.org/first").bodyDelay(2, TimeUnit.SECONDS).build())
+        server.enqueue(MockResponse(body = "https://example.org/second"))
+        val p = profile(server.url("/file").toString(), """"Body":"Binary"""")
+        val engine = Uploader()
+        coroutineScope {
+            val first = async(kotlinx.coroutines.Dispatchers.IO) { engine.run(p, UploadInput(Destination.TEXT, "first"), ask) }
+            assertEquals("first", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)?.body).utf8())
+            val second = async(kotlinx.coroutines.Dispatchers.IO) { engine.run(p, UploadInput(Destination.TEXT, "second"), ask) }
+            assertEquals("second", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)?.body).utf8())
+            assertEquals("https://example.org/second", second.await())
+            assertFalse(first.isCompleted)
+            assertEquals("https://example.org/first", first.await())
+        }
+    }
+
+    @Test fun renamePreservesUnknownFieldsAndKeepsAnImportableProfile() {
+        val raw = """{"Version":"21.0.0","name":"Old","RequestURL":"https://example.org/u","Headers":{"X-Key":"dummy"},"Future":{"nested":[42]}}"""
+        val renamed = renameProfile(raw, "New uploader")
+        assertEquals("New uploader", Profile.parse(renamed).name)
+        assertEquals("dummy", Profile.parse(renamed).headers["X-Key"])
+        assertEquals(42, com.google.gson.JsonParser.parseString(renamed).asJsonObject
+            .getAsJsonObject("Future").getAsJsonArray("nested")[0].asInt)
+        assertFalse(com.google.gson.JsonParser.parseString(renamed).asJsonObject.has("name"))
     }
 
     private fun profile(endpoint: String, other: String) = Profile.parse(

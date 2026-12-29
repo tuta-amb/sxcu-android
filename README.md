@@ -12,14 +12,18 @@ The Android CI workflow captures these screens from a running emulator using a d
 | --- | --- | --- | --- |
 | ![Profiles screen](docs/screenshots/03-profiles.png) | ![Shared text waiting for upload](docs/screenshots/04-shared-input.png) | ![Result and its actions](docs/screenshots/06-result.png) | ![QR code for the result](docs/screenshots/05-qr.png) |
 
+| Upload progress | Batch results |
+| --- | --- |
+| <img src="docs/screenshots/07-progress.png" alt="Per-file upload progress" width="240"> | <img src="docs/screenshots/08-batch-results.png" alt="Batch upload results" width="240"> |
+
 ## Use it
 
-1. Open **Manage SXCU** and choose **Import SXCU**. To update a saved profile, select **Replace file** on that profile and pick its replacement. This keeps the profile's identity and any destination assignments the new file still supports.
-2. Pick a profile per destination. To upload a file, use Android's file picker. An image can go to either the image or file destination. Use **Text** for text and **URL** to shorten a link. When sharing to the app, review the input and destination before tapping **Upload** or **Shorten URL**.
-3. Turn on the after-upload actions you want. When Shorten URL is on, upload links are shortened at most once automatically. Copy can run with either share or QR, and share and QR are mutually exclusive. The result keeps the original URL if shortening fails.
-4. The result screen can copy, share, shorten or show a QR code. QR brightness is scoped to that screen. Android 14+ can render its HDR gain map where the display allows it; Android 15+ also gets a headroom request. Actual brightness depends on the device and conditions.
+1. Open **Manage SXCU** and choose **Import SXCU**. To update a saved profile, select **Replace file** on that profile and pick its replacement. This keeps the profile's identity and any destination assignments the new file still supports. **Rename** updates the saved profile name. **Export** saves the SXCU to an Android file location of your choice, including any credentials already in the profile.
+2. Pick a profile per destination. Pick or share up to 40 files per batch. Up to four requests run at a time. Images can go to the image destination separately or to the file destination along with everything else. Use **Text** for text and **URL** to shorten a link. When sharing to the app, review the input and destination before tapping **Upload** or **Shorten URL**.
+3. Turn on the after-upload actions you want. When Shorten URL is on, upload links are shortened at most once automatically. Copy can run with either share or QR, and share and QR are mutually exclusive. The result keeps the original URL if shortening fails. In a batch, shortening runs per result; automatic copy, share or QR applies once, to the first eligible result in input order. The other links stay available individually.
+4. The Upload screen shows each item as it sends. Progress measures request-body bytes, so size can include multipart fields. If the provider does not supply the file size, the bar cannot show a percent. Each result can be copied, shared, shortened or shown as a QR code. The trash icon dismisses its card in the app only; it does not delete the uploaded file. QR brightness is scoped to that screen. Android 14+ can render its HDR gain map where the display allows it; Android 15+ also gets a headroom request. Actual brightness depends on the device and conditions.
 
-Sharing takes one item at a time. If Android closes the app before you send, share the item again. SXCU profiles can contain API credentials, and they are stored unencrypted in the app's private storage. Only import files you trust. Profiles and preferences stay in app-private storage with backups disabled. Sending contacts the configured uploader; enabling shortening also sends the returned URL to the shortener. An unencrypted HTTP request or a dynamic destination needs confirmation. Redirects are limited to the same origin. The app does not send files or URLs when you import a profile or open a share target.
+File shares can contain multiple items; text and URL shares remain single-item. If Android closes the app before you send, share the items again. SXCU profiles can contain API credentials, and they are stored unencrypted in the app's private storage. Only import files you trust. Profiles and preferences stay in app-private storage with backups disabled. Sending contacts the configured uploader; enabling shortening also sends the returned URL to the shortener. An unencrypted HTTP request or a dynamic destination needs confirmation. Redirects are limited to the same origin. The app does not send files or URLs when you import a profile or open a share target.
 
 ## Compatibility
 

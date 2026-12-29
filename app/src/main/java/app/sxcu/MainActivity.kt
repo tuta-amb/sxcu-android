@@ -509,9 +509,9 @@ private fun PromptDialog(request: ActivePrompt, respond: (String?) -> Unit, canc
             text = { Text("${prompt.from} → ${prompt.to}") },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Replace") } },
             dismissButton = { Cancel() })
-        is Prompt.Endpoint -> AlertDialog(onDismissRequest = { respond(null) },
-            title = { Text(if (prompt.insecure) "Send over unencrypted HTTP?" else "Confirm upload destination") },
-            text = { Body { Text("Send to ${prompt.origin}?" + if (prompt.insecure) " Anyone on the network may be able to read this request." else "") } },
+        is Prompt.PlainHttp -> AlertDialog(onDismissRequest = { respond(null) },
+            title = { Text("Send over unencrypted HTTP?") },
+            text = { Body { Text("Send to ${prompt.origin}? Anyone on the network may be able to read this request.") } },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Send") } },
             dismissButton = { Cancel() })
     }

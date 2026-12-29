@@ -21,7 +21,7 @@ internal sealed interface Prompt {
     data class Output(val title: String, val message: String) : Prompt
     data class Shorten(val origin: String, val sensitive: Boolean) : Prompt
     data class Change(val from: String, val to: String) : Prompt
-    data class Endpoint(val origin: String, val insecure: Boolean) : Prompt
+    data class PlainHttp(val origin: String) : Prompt
 }
 internal typealias Ask = suspend (Prompt) -> String
 

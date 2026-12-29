@@ -400,9 +400,9 @@ private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRe
 }
 
 @Composable
-internal fun ActionIcon(icon: Int, label: String, action: () -> Unit, enabled: Boolean = true) {
+internal fun ActionIcon(icon: Int, label: String, action: () -> Unit, enabled: Boolean = true, glyphSize: Int = 24) {
     IconButton(onClick = action, enabled = enabled) {
-        Icon(painterResource(icon), contentDescription = label)
+        Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(glyphSize.dp))
     }
 }
 
@@ -419,7 +419,12 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(item.title, modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (running == null) ActionIcon(R.drawable.ic_trash, "Dismiss ${item.title}", { vm.dismissItem(item.id) }, !vm.busy)
+                    if (running == null) {
+                        if (link != null && !link.shortened && vm.selected(Destination.SHORTEN) != null) {
+                            ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(item.id) }, !vm.busy, glyphSize = 20)
+                        }
+                        ActionIcon(R.drawable.ic_trash, "Dismiss ${item.title}", { vm.dismissItem(item.id) }, !vm.busy, glyphSize = 20)
+                    }
                 }
                 if (running != null) {
                     val transfer = item.progress
@@ -438,22 +443,19 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                     }
                 } else if (link != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        if (!link.shortened && vm.selected(Destination.SHORTEN) != null) {
-                            ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(item.id) }, !vm.busy)
-                        }
                         var showUrl by remember(link.url) { mutableStateOf(false) }
                         Box(Modifier.weight(1f).heightIn(min = 48.dp)
                             .clickable(role = Role.Button, onClickLabel = "Show full URL") { showUrl = true }
-                            .padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                            .padding(start = 6.dp, end = 4.dp), contentAlignment = Alignment.CenterStart) {
                             Text(link.url, maxLines = 3, overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
                         }
                         if (showUrl) AlertDialog(onDismissRequest = { showUrl = false }, title = { Text("URL") },
                             text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(link.url) } },
                             confirmButton = { TextButton(onClick = { showUrl = false }) { Text("Close") } })
-                        ActionIcon(R.drawable.ic_qr, "QR code", { vm.qr = item.id }, !vm.busy)
-                        ActionIcon(R.drawable.ic_share, "Share", { share(link.url) }, !vm.busy)
-                        ActionIcon(R.drawable.ic_copy, "Copy URL", { copy(link.url) })
+                        ActionIcon(R.drawable.ic_qr, "QR code", { vm.qr = item.id }, !vm.busy, glyphSize = 17)
+                        ActionIcon(R.drawable.ic_share, "Share", { share(link.url) }, !vm.busy, glyphSize = 17)
+                        ActionIcon(R.drawable.ic_copy, "Copy URL", { copy(link.url) }, glyphSize = 17)
                     }
                     link.warning?.let { Text(it, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }

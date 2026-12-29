@@ -1,0 +1,13 @@
+<resources>
+    <!-- The app draws its own light and dark themes. isLightTheme=false stops Android's
+         expanded dark theme from inverting either one. Dialog windows need it too. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:dialogTheme">@style/AppDialog</item>
+    </style>
+    <style name="AppDialog" parent="@android:style/Theme.Material.Light.Dialog">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

@@ -18,6 +18,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Buffer
 import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 import okio.source
 import java.io.IOException
 import java.io.InputStream
@@ -32,9 +34,15 @@ internal data class UploadInput(val kind: Destination, val text: String = "", va
     val filename: String get() = file?.name ?: if (kind == Destination.TEXT) "text-${System.currentTimeMillis()}.txt" else ""
 }
 
+internal data class Transfer(val sent: Long, val total: Long?, val bytesPerSecond: Long) {
+    val fraction: Float? get() = total?.takeIf { it > 0 }?.let { (sent.toDouble() / it).coerceIn(0.0, 1.0).toFloat() }
+}
+
 internal class Uploader(private val http: OkHttpClient = client()) {
     /** [onCredential] fires when the returned URL repeats a credential that was sent in the request. */
-    suspend fun run(profile: Profile, input: UploadInput, ask: Ask, onCredential: () -> Unit = {}): String = withContext(Dispatchers.IO) {
+    suspend fun run(profile: Profile, input: UploadInput, ask: Ask, progress: ((Transfer) -> Unit)? = null,
+        onCredential: () -> Unit = {},
+    ): String = withContext(Dispatchers.IO) {
         try {
             val fname = input.filename
             val secrets = mutableListOf<String>()
@@ -42,6 +50,11 @@ internal class Uploader(private val http: OkHttpClient = client()) {
             val endpoint = request.url
             if (!endpoint.isHttps || profile.hostLabel == "Dynamic endpoint") {
                 ask(Prompt.Endpoint(origin(endpoint), !endpoint.isHttps))
+            }
+            if (progress != null) {
+                val body = request.body
+                if (body != null) request = request.newBuilder().method(request.method, tracked(body, progress)).build()
+                else progress(Transfer(0, 0, 0))
             }
             val reply = response(request).let { first ->
                 var result = first
@@ -168,6 +181,34 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         } else body
         if (finalBody == null && overrideType != null) builder.header("Content-Type", overrideType)
         return builder.method(profile.method.name, finalBody).build()
+    }
+
+    private fun tracked(body: RequestBody, report: (Transfer) -> Unit) = object : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun isOneShot() = body.isOneShot()
+        override fun writeTo(sink: BufferedSink) {
+            val total = contentLength().takeIf { it >= 0 }
+            val start = System.nanoTime()
+            var last = start
+            var sent = 0L
+            fun update(now: Long) {
+                report(Transfer(sent, total, (sent / ((now - start).coerceAtLeast(1_000_000) / 1e9)).toLong()))
+                last = now
+            }
+            update(start)
+            val output = object : ForwardingSink(sink) {
+                override fun write(source: Buffer, byteCount: Long) {
+                    super.write(source, byteCount)
+                    sent += byteCount
+                    val now = System.nanoTime()
+                    if (now - last >= 200_000_000) update(now)
+                }
+            }.buffer()
+            body.writeTo(output)
+            output.emit()
+            update(System.nanoTime())
+        }
     }
 
     private data class HttpResult(val status: Int, val reply: Reply)

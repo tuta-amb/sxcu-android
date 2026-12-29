@@ -35,7 +35,7 @@ This is not a full ShareX port. URL sharing services, thumbnail/deletion actions
 
 ## Build
 
-Use JDK 17 and Android SDK Platform 37.1 / Build Tools 37.0.0. Run `./gradlew testSmokeUnitTest lintSmoke assembleSmoke`. `smoke` is the minified release build signed with the debug key, and is what the emulator test drives. CI builds pull requests and pushes to main, skipping docs-only changes and commits that are already tagged (push a release commit and its tag together with `git push --atomic`); a `v*` tag matching the app's version builds, validates and publishes a signed release and SHA-256 checksum after the emulator smoke test passes. Release signing uses the repository's `SXCU_SIGNING_STORE` and `SXCU_SIGNING_PASSWORD` secrets. Don't replace them when cutting a normal update.
+Use JDK 17 and Android SDK Platform 37.1 / Build Tools 37.0.0. Run `./gradlew testSmokeUnitTest lintSmoke assembleSmoke`. `smoke` is the minified release build signed with the debug key, and is what the emulator test drives. CI builds pull requests and pushes to main, skipping docs-only changes. A push to main whose `versionName` has no tag yet is a release: once the emulator smoke test passes, the same run tags the commit and publishes the signed APK and SHA-256 checksum. To cut a release, bump `versionName` and `versionCode` and push; don't push a tag by hand. Release signing uses the repository's `SXCU_SIGNING_STORE` and `SXCU_SIGNING_PASSWORD` secrets. Don't replace them when cutting a normal update.
 
 ## Slop disclaimer
 

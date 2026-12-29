@@ -2,7 +2,6 @@ name: Android
 on:
   push:
     branches: [main]
-    tags: ['v*']
     paths-ignore: ['**.md', 'docs/**', UNLICENSE]
   pull_request:
     paths-ignore: ['**.md', 'docs/**', UNLICENSE]
@@ -11,33 +10,28 @@ permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  gate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    outputs:
-      run: ${{ steps.check.outputs.run }}
-    steps:
-      # A tagged commit gets the full tag run, so don't test it a second time on main.
-      - id: check
-        run: |
-          set -euo pipefail
-          run=true
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-            tags=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'v*')
-            if grep -q "^$GITHUB_SHA" <<< "$tags"; then run=false; fi
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
   build:
-    needs: [gate]
-    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      # A push to main with a versionName that has no tag yet is a release. There is no
+      # tag trigger, so a commit is only ever built and emulator-tested once.
+      - name: Check for a new version
+        id: version
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          tag="v$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tags=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          if ! grep -q "refs/tags/$tag$" <<< "$tags"; then echo "tag=$tag" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -60,10 +54,11 @@ jobs:
             app/build/reports/lint-results-smoke.html
           if-no-files-found: error
       - name: Sign and verify release APK
-        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        if: steps.version.outputs.tag
         env:
           SIGNING_STORE: ${{ secrets.SXCU_SIGNING_STORE }}
           STORE_PASS: ${{ secrets.SXCU_SIGNING_PASSWORD }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
           umask 077
@@ -80,10 +75,10 @@ jobs:
           # Refuse to publish with any other key: installed copies could not update.
           "$tools_dir/apksigner" verify --print-certs release/sxcu-android.apk | grep -q 'certificate SHA-256 digest: 1492c453229d4fbb1c45a9a887ef9d50cbd5aa64ea847505635ee2e5e4ab93cd'
           apk_version=$("$tools_dir/aapt" dump badging release/sxcu-android.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-          test "v$apk_version" = "$GITHUB_REF_NAME"
+          test "v$apk_version" = "$TAG"
           (cd release && sha256sum sxcu-android.apk > sxcu-android.apk.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        if: steps.version.outputs.tag
         with:
           name: sxcu-release
           path: release/sxcu-android.apk*
@@ -147,7 +142,7 @@ jobs:
           # A re-run must replace the failed attempt's captures, not sit beside them.
           overwrite: true
   release:
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    if: needs.build.outputs.tag
     needs: [build, emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -161,10 +156,11 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes release/sxcu-android.apk release/sxcu-android.apk.sha256
+          TAG: ${{ needs.build.outputs.tag }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes release/sxcu-android.apk release/sxcu-android.apk.sha256
   screenshot-docs:
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    needs: [emulator, release]
+    if: needs.build.outputs.tag
+    needs: [build, emulator, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -185,4 +181,5 @@ jobs:
       - name: Update README screenshots
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: bash ci/publish-screenshots.sh

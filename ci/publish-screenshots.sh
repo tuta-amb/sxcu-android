@@ -2,7 +2,7 @@
 set -euo pipefail
 # Older re-runs must not replace the screenshots from a newer published release.
 latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
-if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then
+if [[ "$latest" != "$TAG" ]]; then
   echo 'This is not the latest published release. Leaving its screenshots unchanged.'
   exit 0
 fi
@@ -17,5 +17,5 @@ done
 git add docs/screenshots
 if git diff --cached --quiet; then exit 0; fi
 git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-  commit -m "Refresh emulator screenshots for $GITHUB_REF_NAME [skip ci]"
+  commit -m "Refresh emulator screenshots for $TAG [skip ci]"
 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:main

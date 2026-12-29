@@ -10,8 +10,8 @@ android {
         applicationId = "app.sxcu"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 6
+        versionName = "1.1.4"
     }
     buildFeatures { compose = true }
     // Unit tests and lint use the shipped variant, so CI compiles the app once.

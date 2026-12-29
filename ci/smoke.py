@@ -249,6 +249,15 @@ try:
     assert all(n.get('text') != 'alpha.txt' for n in nodes())
     assert COUNTS == {'/upload': 1, '/shorten': 1, '/batch': 2}, COUNTS
     print('Two file uploads overlapped and returned the right labeled URLs.')
+    # Senders that ask for a new task must still land in the one running instance.
+    for text in ('again-1', 'again-2'):
+        adb('shell', 'am', 'start', '-W', '-f', '0x18080000', '-n', COMPONENT, '-a', 'android.intent.action.SEND',
+            '-t', 'text/plain', '--es', 'android.intent.extra.TEXT', text)
+        node(text)
+    stack = adb('shell', 'dumpsys', 'activity', 'activities').decode(errors='replace')
+    instances = set(re.findall(r'ActivityRecord\{(\w+) u\d+ app\.sxcu/\.MainActivity', stack))
+    assert len(instances) == 1, instances
+    print('Repeated shares reused one instance.')
 finally:
     RELEASE_BATCH.set()
     server.shutdown()

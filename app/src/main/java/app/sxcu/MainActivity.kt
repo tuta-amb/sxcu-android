@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.os.PersistableBundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -93,7 +92,6 @@ class MainActivity : ComponentActivity() {
 
     private fun copyLink(link: String) {
         val content = ClipData.newPlainText("Upload URL", link)
-        content.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         getSystemService(ClipboardManager::class.java).setPrimaryClip(content)
     }
     private fun shareLink(link: String) {

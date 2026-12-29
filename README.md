@@ -25,6 +25,8 @@ The Android CI workflow captures these screens from a running emulator using a d
 
 File shares can contain multiple items; text and URL shares remain single-item. If Android closes the app before you send, share the items again. SXCU profiles can contain API credentials, and they are stored unencrypted in the app's private storage. Only import files you trust. Profiles and preferences stay in app-private storage with backups disabled. Sending contacts the configured uploader; enabling shortening also sends the returned URL to the shortener. An unencrypted HTTP request or a dynamic destination needs confirmation. Redirects are limited to the same origin. The app does not send files or URLs when you import a profile or open a share target.
 
+**Appearance** switches between System, Light and Dark. OLED black uses a pure black background when the app is dark.
+
 ## Compatibility
 
 Target: [ShareX v21.0.0](https://github.com/ShareX/ShareX/tree/v21.0.0) and its [custom-uploader format](https://getsharex.com/docs/custom-uploader.html). Uses SXCU methods, parameters, headers, multipart form fields and streaming files, raw binary, URL-encoded forms, and JSON/XML bodies. URL and error templates support body text, final request URL, headers, JSONPath, XPath, regex captures, nested substitutions, base64, choice/input dialogs, and common timestamp/random name tokens.

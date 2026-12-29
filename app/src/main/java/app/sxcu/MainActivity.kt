@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -27,6 +28,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,19 +47,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         if (!model.hasHandledLaunchIntent) {
             model.hasHandledLaunchIntent = true
             if (savedInstanceState == null) model.receive(intent)
             else if (intent.action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) model.shareWasCleared()
         }
         setContent {
-            val dark = isSystemInDarkTheme()
+            val dark = model.themeMode.dark(isSystemInDarkTheme())
+            LaunchedEffect(dark) {
+                val style = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
             val colors = if (Build.VERSION.SDK_INT >= 31) {
                 if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
             } else if (dark) darkColorScheme() else expressiveLightColorScheme()
-            MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive()) {
-                UploaderApp(model, ::copyLink, ::shareLink) { link, close -> QrScreen(link, window, close) }
+            val black = dark && model.oled
+            val theme = if (black) colors.copy(background = Color.Black, surface = Color.Black,
+                surfaceContainerLowest = Color.Black, surfaceContainerLow = Color.Black,
+                surfaceContainer = Color(0xff101010), surfaceContainerHigh = Color(0xff161616),
+                surfaceContainerHighest = Color(0xff202020), surfaceDim = Color.Black, surfaceBright = Color(0xff202020))
+                else colors
+            CompositionLocalProvider(LocalOled provides black) {
+                MaterialExpressiveTheme(colorScheme = theme, motionScheme = MotionScheme.expressive()) {
+                    UploaderApp(model, ::copyLink, ::shareLink) { link, close -> QrScreen(link, window, close) }
+                }
             }
             val pending = model.pendingEffect
             LaunchedEffect(pending) {
@@ -86,7 +100,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { HOME, PROFILES, RESULT, QR }
+private val LocalOled = staticCompositionLocalOf { false }
+private enum class Screen { HOME, PROFILES, SETTINGS, RESULT, QR }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -114,6 +129,7 @@ private fun UploaderApp(
         qrLink != null -> Screen.QR
         results.isNotEmpty() -> Screen.RESULT
         vm.managing -> Screen.PROFILES
+        vm.settings -> Screen.SETTINGS
         else -> Screen.HOME
     }
     fun goBack() {
@@ -121,6 +137,7 @@ private fun UploaderApp(
             Screen.QR -> vm.qr = null
             Screen.RESULT -> if (!vm.busy) vm.dismissResult()
             Screen.PROFILES -> if (!vm.busy) vm.managing = false
+            Screen.SETTINGS -> vm.settings = false
             Screen.HOME -> Unit
         }
     }
@@ -138,9 +155,12 @@ private fun UploaderApp(
             modifier = Modifier.imePadding(),
             topBar = {
                 TopAppBar(
-                    title = { Text(when (screen) { Screen.PROFILES -> "SXCU profiles"; Screen.RESULT -> "Upload"; else -> "SXCU" }) },
+                    title = { Text(when (screen) { Screen.PROFILES -> "SXCU profiles"; Screen.RESULT -> "Upload"; Screen.SETTINGS -> "Appearance"; else -> "SXCU" }) },
                     navigationIcon = { if (screen != Screen.HOME) ActionIcon(R.drawable.ic_back, "Back", ::goBack, !vm.busy) },
-                    actions = { if (screen == Screen.HOME) TextButton(onClick = { vm.managing = true }, enabled = !vm.busy) { Text("Manage SXCU") } },
+                    actions = { if (screen == Screen.HOME) {
+                        TextButton(onClick = { vm.managing = true }, enabled = !vm.busy) { Text("Manage SXCU") }
+                        ActionIcon(R.drawable.ic_appearance, "Appearance", { vm.settings = true }, !vm.busy)
+                    } },
                 )
             },
             snackbarHost = { SnackbarHost(messages) },
@@ -169,6 +189,7 @@ private fun UploaderApp(
                             replaceId = it
                             importFile.launch(arrayOf("*/*"))
                         }, { delete = it }, { rename = it }, { export = it })
+                        Screen.SETTINGS -> Appearance(vm)
                         Screen.RESULT -> ResultsScreen(vm, results, copyAction, share)
                         Screen.QR -> Unit
                     }
@@ -289,6 +310,23 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
     LaunchedEffect(vm.jumpToInput) { if (vm.shareInput) { withFrameNanos { }; anchor.bringIntoView() } }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Appearance(vm: AppModel) = ScrollPage {
+    Section("Theme") {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            ThemeMode.entries.forEachIndexed { i, mode ->
+                SegmentedButton(selected = vm.themeMode == mode, onClick = { vm.changeTheme(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(i, ThemeMode.entries.size)) { Text(mode.label) }
+            }
+        }
+        TaskSwitch("OLED black", vm.oled, true) { vm.changeTheme(vm.themeMode, it) }
+    }
+}
+
+@Composable
+private fun oledBorder() = if (LocalOled.current) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null
+
 @Composable
 private fun DestinationPicker(vm: AppModel, kind: Destination) {
     val active = vm.selected(kind)
@@ -314,7 +352,7 @@ private fun DestinationPicker(vm: AppModel, kind: Destination) {
 
 @Composable
 private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large, border = oledBorder(), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 4.dp))
             content()
@@ -368,7 +406,7 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
     items.forEachIndexed { index, item ->
         val link = item.link
         val running = item.phase
-        Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+        Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, border = oledBorder(),
             color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

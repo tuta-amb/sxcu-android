@@ -27,6 +27,10 @@ import java.io.FileNotFoundException
 import java.util.Locale
 import java.util.UUID
 
+internal enum class ThemeMode(val label: String) {
+    SYSTEM("System"), LIGHT("Light"), DARK("Dark");
+    fun dark(systemDark: Boolean) = if (this == SYSTEM) systemDark else this == DARK
+}
 internal enum class FollowUp { NONE, SHARE, QR }
 internal data class Tasks(val shorten: Boolean = false, val copy: Boolean = false, val followUp: FollowUp = FollowUp.NONE)
 internal data class ProfileRecord(val id: String, val raw: String, val profile: Profile)
@@ -46,6 +50,16 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     private var promptAnswer: CompletableDeferred<String>? = null
     var prompt by mutableStateOf<Prompt?>(null)
         private set
+    var themeMode by mutableStateOf(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme", "") } ?: ThemeMode.SYSTEM)
+        private set
+    var oled by mutableStateOf(prefs.getBoolean("oled", false))
+        private set
+    var settings by mutableStateOf(false)
+    fun changeTheme(mode: ThemeMode, black: Boolean = oled) {
+        themeMode = mode
+        oled = black
+        prefs.edit().putString("theme", mode.name).putBoolean("oled", black).apply()
+    }
     var profiles by mutableStateOf(emptyList<ProfileRecord>())
         private set
     var profilesLoaded by mutableStateOf(false)
@@ -229,6 +243,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
                 else -> throw UploaderError("No supported text, URL, or file was shared.")
             }
             managing = false
+            settings = false
             shareInput = true
             jumpToInput++
         }

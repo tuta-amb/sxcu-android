@@ -20,6 +20,14 @@ internal enum class Destination(val title: String, val flag: String, val bit: In
 /** All images go to the image host, anything else to the file host, unless mixed batches are split. */
 internal fun uploadKind(isImage: Boolean, allImages: Boolean, splitMixed: Boolean, hasImageHost: Boolean): Destination =
     if (hasImageHost && isImage && (allImages || splitMixed)) Destination.IMAGE else Destination.FILE
+/** Loopback and RFC 1918 addresses, where plain HTTP stays on the local network. */
+internal fun isPrivateHost(host: String): Boolean {
+    if (host == "localhost" || host == "::1") return true
+    val parts = host.split('.').map { part -> part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false }
+    if (parts.size != 4) return false
+    val (a, b) = parts
+    return a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+}
 internal enum class Body { None, MultipartFormData, FormURLEncoded, JSON, XML, Binary }
 internal enum class Method { GET, POST, PUT, PATCH, DELETE }
 internal val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()

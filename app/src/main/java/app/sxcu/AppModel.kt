@@ -44,6 +44,8 @@ internal data class AutoEffect(val rowId: String, val link: String, val copy: Bo
 
 internal data class ActivePrompt(val id: Long, val prompt: Prompt, val item: String?, val stage: String?, val batch: Boolean)
 
+internal const val ALWAYS = "always"
+
 internal class AppModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("uploaders", 0)
     private val resolver = app.contentResolver
@@ -283,12 +285,16 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
     suspend fun ask(value: Prompt): String = askFor(value, null, null, false)
-    private suspend fun askFor(value: Prompt, item: String?, stage: String?, batch: Boolean): String = promptLock.withLock {
+    private suspend fun askFor(value: Prompt, item: String?, stage: String?, batch: Boolean, profileId: String? = null): String = promptLock.withLock {
         withContext(Dispatchers.Main.immediate) {
+            // Checked under the lock, so queued items in a batch see an approval just given.
+            val remember = if (value is Prompt.PlainHttp && profileId != null) "http_ok $profileId ${value.origin}" else null
+            if (remember != null && prefs.getBoolean(remember, false)) return@withContext ""
             val waiting = CompletableDeferred<String>()
             promptAnswer = waiting
             prompt = ActivePrompt(++promptId, value, item, stage, batch)
-            try { waiting.await() } finally { prompt = null; promptAnswer = null }
+            val answer = try { waiting.await() } finally { prompt = null; promptAnswer = null }
+            if (remember != null && answer == ALWAYS) { prefs.edit().putBoolean(remember, true).apply(); "" } else answer
         }
     }
     fun respond(id: Long, value: String?) {
@@ -317,17 +323,17 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val profilesByKind = items.map { it.second.kind }.distinct().associateWith { kind ->
-            selected(kind)?.profile ?: throw UploaderError("Select an SXCU for ${kind.title.lowercase()} first.")
+            selected(kind) ?: throw UploaderError("Select an SXCU for ${kind.title.lowercase()} first.")
         }
         val follow = tasks
-        val shortener = selected(Destination.SHORTEN)?.profile
+        val shortener = selected(Destination.SHORTEN)
         val counts = items.groupingBy { it.first }.eachCount()
         val originalFiles = picked
         val originalTab = tab
         val originalShare = shareInput
         val batchRows = items.mapIndexed { i, (name, data) ->
-            val host = profilesByKind.getValue(data.kind).originLabel
-            val via = shortener?.originLabel?.takeIf { follow.shorten && data.kind != Destination.SHORTEN }
+            val host = profilesByKind.getValue(data.kind).profile.originLabel
+            val via = shortener?.profile?.originLabel?.takeIf { follow.shorten && data.kind != Destination.SHORTEN }
             ResultItem(UUID.randomUUID().toString(), if ((counts[name] ?: 0) > 1) "${i + 1}. $name" else name,
                 destination = "To $host" + via?.let { ", then $it" }.orEmpty())
         }
@@ -340,16 +346,17 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             coroutineScope {
                 items.forEachIndexed { i, (_, data) -> launch {
                     val row = batchRows[i]
-                    suspend fun question(value: Prompt, stage: String): String {
+                    suspend fun question(value: Prompt, stage: String, profileId: String): String {
                         withContext(Dispatchers.Main.immediate) { update(row.id) { it.copy(phase = "Waiting for confirmation") } }
-                        return askFor(value, row.title, stage, items.size > 1)
+                        return askFor(value, row.title, stage, items.size > 1, profileId)
                     }
                     try {
                         batch.withPermit {
                             val stage = if (data.kind == Destination.SHORTEN) "Shorten" else "Upload"
                             update(row.id) { it.copy(phase = "Preparing") }
                             var credential = false
-                            var link = uploader.run(profilesByKind.getValue(data.kind), data, { question(it, stage) },
+                            val target = profilesByKind.getValue(data.kind)
+                            var link = uploader.run(target.profile, data, { question(it, stage, target.id) },
                                 progress = { launchProgress(currentBatch, row.id, it) },
                                 onStarting = { started[i].set(true) }) { credential = true }
                             var shortened = data.kind == Destination.SHORTEN
@@ -359,7 +366,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
                                 if (shortener == null) warning = "No shortener selected."
                                 else try {
                                     update(row.id) { it.copy(phase = "Shortening", progress = null) }
-                                    link = uploader.run(shortener, UploadInput(Destination.SHORTEN, link), { question(it, "Shorten") },
+                                    link = uploader.run(shortener.profile, UploadInput(Destination.SHORTEN, link), { question(it, "Shorten", shortener.id) },
                                         progress = { launchProgress(currentBatch, row.id, it, allowLink = true) }) { credential = true }
                                     shortened = true
                                 } catch (e: UploaderError) {
@@ -418,14 +425,15 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     fun shortenResult(id: String) = task {
         val row = results.firstOrNull { it.id == id } ?: return@task
         val current = row.link ?: return@task
-        val shortener = selected(Destination.SHORTEN)?.profile ?: return@task
+        val shortener = selected(Destination.SHORTEN) ?: return@task
         if (current.shortened) return@task
-        askFor(Prompt.Shorten(shortener.originLabel, current.sensitive), row.title, "Shorten", false)
+        // Tapping the chain is the go-ahead. Only a credential-bearing URL asks again.
+        if (current.sensitive) askFor(Prompt.Shorten(shortener.profile.originLabel), row.title, "Shorten", false)
         update(id) { it.copy(phase = "Shortening", progress = null) }
         try {
             var sensitive = false
-            val shorter = uploader.run(shortener, UploadInput(Destination.SHORTEN, current.url),
-                { askFor(it, row.title, "Shorten", false) }) { sensitive = true }
+            val shorter = uploader.run(shortener.profile, UploadInput(Destination.SHORTEN, current.url),
+                { askFor(it, row.title, "Shorten", false, shortener.id) }) { sensitive = true }
             val warning = if (sensitive) "This URL may contain credentials." else null
             update(id) { it.copy(link = ResultLink(shorter, true, warning, sensitive)) }
         } finally { update(id) { it.copy(phase = null) } }

@@ -16,6 +16,8 @@ PKG = 'app.sxcu'
 COMPONENT = f'{PKG}/.MainActivity'
 PORT = 18765
 ORIGIN = f'http://127.0.0.1:{PORT}'
+# Loopback never warns. 0.0.0.0 reaches the same fixture and is not exempt, so it exercises the warning.
+WARNED = f'http://0.0.0.0:{PORT}'
 COUNTS = collections.Counter()
 BATCH = threading.Barrier(2, timeout=20)
 READY = threading.Event()
@@ -131,7 +133,7 @@ def background_rgb(png):
 def prefs(batch=False):
     # Seed only dummy import results. The picker/sandbox import path is separate.
     upload = {'Version': '21.0.0', 'Name': 'Local fixture', 'DestinationType': 'TextUploader',
-              'RequestURL': ORIGIN + '/upload', 'Body': 'JSON', 'Data': '{"text":"{input}"}', 'URL': '{json:url}'}
+              'RequestURL': WARNED + '/upload', 'Body': 'JSON', 'Data': '{"text":"{input}"}', 'URL': '{json:url}'}
     shorten = {'Version': '21.0.0', 'Name': 'Local shortener', 'DestinationType': 'URLShortener',
                'RequestURL': ORIGIN + '/shorten', 'RequestMethod': 'GET', 'Parameters': {'url': '{input}'}}
     files = {'Version': '21.0.0', 'Name': 'Files fixture', 'DestinationType': 'FileUploader',
@@ -202,9 +204,8 @@ try:
     screenshot('04-shared-input')
     tap('Upload')
     node('Send over unencrypted HTTP?')
-    tap('Send')
-    node('Send over unencrypted HTTP?')
-    tap('Send')
+    tap("Don't warn again")
+    # The shortener is on 127.0.0.1 and must not ask.
     node('QR code for the result URL')
     screenshot('05-qr')
     tap('Back')
@@ -212,6 +213,12 @@ try:
     screenshot('06-result')
     assert COUNTS == {'/upload': 1, '/shorten': 1}, COUNTS
     print('Single upload and QR passed.')
+    # The approval is remembered for this profile and host across restarts.
+    adb('shell', 'am', 'force-stop', PKG)
+    adb('shell', 'am', 'start', '-n', COMPONENT, '-a', 'android.intent.action.SEND', '-t', 'text/plain',
+        '--es', 'android.intent.extra.TEXT', 'sxcu-smoke-test')
+    node('QR code for the result URL')
+    assert COUNTS == {'/upload': 2, '/shorten': 2}, COUNTS
     adb('shell', 'am', 'force-stop', PKG)
     prefs(batch=True)
     for name, content in [('alpha.txt', b'A' * 81920), ('bravo.txt', b'B' * 122880)]:
@@ -238,20 +245,17 @@ try:
     node('alpha.txt')
     node('bravo.txt')
     tap('Upload')
-    for _ in range(2):
-        node('Send over unencrypted HTTP?')
-        tap('Send')
     assert READY.wait(25), 'Two simultaneous uploads did not reach the server'
     node('alpha.txt'); node('bravo.txt')
     screenshot('07-progress')
     RELEASE_BATCH.set()
     node('https://cdn.example.org/a'); node('https://cdn.example.org/b')
-    assert COUNTS == {'/upload': 1, '/shorten': 1, '/batch': 2}, COUNTS
+    assert COUNTS == {'/upload': 2, '/shorten': 2, '/batch': 2}, COUNTS
     screenshot('08-batch-results')
     tap('Dismiss alpha.txt')
     node('https://cdn.example.org/b')
     assert all(n.get('text') != 'alpha.txt' for n in nodes())
-    assert COUNTS == {'/upload': 1, '/shorten': 1, '/batch': 2}, COUNTS
+    assert COUNTS == {'/upload': 2, '/shorten': 2, '/batch': 2}, COUNTS
     print('Two file uploads overlapped and returned the right labeled URLs.')
     # Senders that ask for a new task must still land in the one running instance.
     for text in ('again-1', 'again-2'):

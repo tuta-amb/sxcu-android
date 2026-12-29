@@ -13,7 +13,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
 class UploaderTest {
-    private val ask: Ask = { check(it is Prompt.Endpoint); "" }
+    private val ask: Ask = { check(it is Prompt.PlainHttp); "" }
+
+    @Test fun onlyPrivateAndLoopbackHostsSkipTheHttpWarning() {
+        listOf("127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.5", "localhost", "::1")
+            .forEach { assertTrue(it, isPrivateHost(it)) }
+        listOf("172.15.0.1", "172.32.0.1", "192.169.0.1", "11.0.0.1", "0.0.0.0", "10.example.org", "example.org", "10.0.0")
+            .forEach { assertFalse(it, isPrivateHost(it)) }
+    }
 
     @Test fun routesBatchesByContent() {
         fun route(batch: List<Boolean>, split: Boolean = false, imageHost: Boolean = true) =

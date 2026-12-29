@@ -501,8 +501,7 @@ private fun PromptDialog(request: ActivePrompt, respond: (String?) -> Unit, canc
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Close") } },
             dismissButton = { if (request.batch) Cancel() })
         is Prompt.Shorten -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Shorten URL?") },
-            text = { Body { Text("Send the full URL to ${prompt.origin}?" +
-                if (prompt.sensitive) " It may contain credentials or grant access to a private file." else "") } },
+            text = { Body { Text("Send the full URL to ${prompt.origin}? It may contain credentials or grant access to a private file.") } },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Continue") } },
             dismissButton = { Cancel() })
         is Prompt.Change -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Change destination?") },
@@ -512,7 +511,10 @@ private fun PromptDialog(request: ActivePrompt, respond: (String?) -> Unit, canc
         is Prompt.PlainHttp -> AlertDialog(onDismissRequest = { respond(null) },
             title = { Text("Send over unencrypted HTTP?") },
             text = { Body { Text("Send to ${prompt.origin}? Anyone on the network may be able to read this request.") } },
-            confirmButton = { TextButton(onClick = { respond("") }) { Text("Send") } },
+            confirmButton = { Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = { respond("") }) { Text("Send") }
+                TextButton(onClick = { respond(ALWAYS) }) { Text("Don't warn again") }
+            } },
             dismissButton = { Cancel() })
     }
 }

@@ -48,7 +48,7 @@ internal class Uploader(private val http: OkHttpClient = client()) {
             val secrets = mutableListOf<String>()
             var request = buildRequest(profile, input, fname, ask, secrets)
             val endpoint = request.url
-            if (!endpoint.isHttps) ask(Prompt.PlainHttp(origin(endpoint)))
+            if (!endpoint.isHttps && !isPrivateHost(endpoint.host)) ask(Prompt.PlainHttp(origin(endpoint)))
             if (progress != null) {
                 val body = request.body
                 if (body != null && body.contentLength() != 0L) request = request.newBuilder().method(request.method, tracked(body, progress)).build()

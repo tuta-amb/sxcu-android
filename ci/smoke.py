@@ -130,6 +130,20 @@ try:
     tap('Appearance')
     tap('Dark')
     tap('OLED black in dark mode')
+    for _ in range(5):
+        node('OLED black in dark mode')  # Wait for the composition, not merely input dispatch.
+        colors = adb('exec-out', 'screencap')
+        width = int.from_bytes(colors[:4], 'little')
+        height = int.from_bytes(colors[4:8], 'little')
+        at = len(colors) - width * height * 4 + (width * (height // 2) + 16) * 4
+        if colors[at:at+3] == bytes(3):
+            break
+        saved = ET.fromstring(adb('exec-out', 'run-as', PKG, 'cat', 'shared_prefs/uploaders.xml'))
+        if saved.find("boolean[@name='oled'][@value='true']") is None:
+            tap('OLED black in dark mode')
+    else:
+        screenshot('failure')
+        raise AssertionError('OLED appearance did not render an RGB black background')
     screenshot('09-appearance')
     adb('shell', 'am', 'force-stop', PKG)
     prefs()

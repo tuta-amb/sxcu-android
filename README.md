@@ -12,9 +12,9 @@ The Android CI workflow captures these screens from a running emulator using a d
 | --- | --- | --- | --- |
 | ![Profiles screen](docs/screenshots/03-profiles.png) | ![Shared text waiting for upload](docs/screenshots/04-shared-input.png) | ![Result and its actions](docs/screenshots/06-result.png) | ![QR code for the result](docs/screenshots/05-qr.png) |
 
-| Upload progress | Batch results |
-| --- | --- |
-| <img src="docs/screenshots/07-progress.png" alt="Per-file upload progress" width="240"> | <img src="docs/screenshots/08-batch-results.png" alt="Batch upload results" width="240"> |
+| Upload progress | Batch results | Appearance (OLED) |
+| --- | --- | --- |
+| <img src="docs/screenshots/07-progress.png" alt="Per-file upload progress" width="240"> | <img src="docs/screenshots/08-batch-results.png" alt="Batch upload results" width="240"> | <img src="docs/screenshots/09-appearance.png" alt="Appearance in OLED mode" width="240"> |
 
 ## Use it
 

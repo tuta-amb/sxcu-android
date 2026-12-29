@@ -153,6 +153,8 @@ server = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Fixture)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 adb('root')
 adb('wait-for-device')
+# A slow runner's launcher can raise an ANR dialog that swallows taps.
+adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1')
 adb('install', '-r', 'app/build/outputs/apk/smoke/app-smoke.apk')
 adb('shell', 'pm', 'clear', PKG)
 adb('shell', 'wm', 'size', '1080x2160')

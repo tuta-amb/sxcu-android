@@ -226,7 +226,8 @@ class UploaderTest {
     }
 
     @Test fun declineOccursBeforeAnyNetworkCall() = fixture { server ->
-        val p = profile(server.url("/u").toString(), """"Body":"Binary"""")
+        // Loopback names never warn, so reach the server by an address that does.
+        val p = profile("http://0.0.0.0:${server.port}/u", """"Body":"Binary"""")
         var started = false
         val blocked = runCatching {
             Uploader().run(p, UploadInput(Destination.TEXT, "pending"),

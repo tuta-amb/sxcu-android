@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import struct
+import zlib
 import threading
 import time
 import urllib.parse
@@ -94,6 +96,38 @@ def screenshot(name):
     assert png.startswith(b'\x89PNG')
     (DEST / f'{name}.png').write_bytes(png)
 
+def background_rgb(png):
+    # Read one pixel in Android's RGB/RGBA, eight-bit, non-interlaced capture.
+    w, h, depth, mode, _, _, interlace = struct.unpack('>IIBBBBB', png[16:29])
+    assert depth == 8 and mode in (2, 6) and interlace == 0
+    channels = 4 if mode == 6 else 3
+    blocks = []
+    offset = 8
+    while offset + 12 <= len(png):
+        length = struct.unpack_from('>I', png, offset)[0]
+        if png[offset+4:offset+8] == b'IDAT':
+            blocks.append(png[offset+8:offset+8+length])
+        offset += 12 + length
+    rows = zlib.decompress(b''.join(blocks))
+    # Filtering depends only on earlier bytes and rows, so read just the first 17 pixels.
+    prev = bytearray(17 * channels)
+    for y in range(h // 2 + 1):
+        start = y * (w * channels + 1)
+        filt = rows[start]
+        row = bytearray(rows[start+1:start+1+len(prev)])
+        for i in range(len(row)):
+            a = row[i-channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i-channels] if i >= channels else 0
+            if filt == 4:
+                distances = (abs(b-c), abs(a-c), abs(a+b-2*c))
+                add = (a, b, c)[distances.index(min(distances))]
+            else:
+                add = (0, a, b, (a+b)//2)[filt]
+            row[i] = (row[i] + add) & 255
+        prev = row
+    return bytes(prev[16 * channels:16 * channels + 3])
+
 def prefs(batch=False):
     # Seed only dummy import results. The picker/sandbox import path is separate.
     upload = {'Version': '21.0.0', 'Name': 'Local fixture', 'DestinationType': 'TextUploader',
@@ -130,21 +164,16 @@ try:
     tap('Appearance')
     tap('Dark')
     tap('OLED black in dark mode')
-    for _ in range(5):
-        node('OLED black in dark mode')  # Wait for the composition, not merely input dispatch.
-        colors = adb('exec-out', 'screencap')
-        width = int.from_bytes(colors[:4], 'little')
-        height = int.from_bytes(colors[4:8], 'little')
-        at = len(colors) - width * height * 4 + (width * (height // 2) + 16) * 4
-        if colors[at:at+3] == bytes(3):
+    for _ in range(3):
+        node('OLED black in dark mode')
+        png = adb('exec-out', 'screencap', '-p')
+        if background_rgb(png) == bytes(3):
+            (DEST / '09-appearance.png').write_bytes(png)
             break
-        saved = ET.fromstring(adb('exec-out', 'run-as', PKG, 'cat', 'shared_prefs/uploaders.xml'))
-        if saved.find("boolean[@name='oled'][@value='true']") is None:
-            tap('OLED black in dark mode')
+        tap('OLED black in dark mode')
     else:
         screenshot('failure')
         raise AssertionError('OLED appearance did not render an RGB black background')
-    screenshot('09-appearance')
     adb('shell', 'am', 'force-stop', PKG)
     prefs()
     adb('shell', 'am', 'start', '-n', COMPONENT)
@@ -215,4 +244,4 @@ try:
 finally:
     RELEASE_BATCH.set()
     server.shutdown()
-    adb('reverse', '--remove', f'tcp:{PORT}')
+    subprocess.run(('adb', 'reverse', '--remove', f'tcp:{PORT}'), check=False, timeout=10)

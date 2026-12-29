@@ -138,7 +138,7 @@ private fun UploaderApp(
             modifier = Modifier.imePadding(),
             topBar = {
                 TopAppBar(
-                    title = { Text(when (screen) { Screen.PROFILES -> "SXCU profiles"; Screen.RESULT -> "Result"; else -> "SXCU" }) },
+                    title = { Text(when (screen) { Screen.PROFILES -> "SXCU profiles"; Screen.RESULT -> "Upload"; else -> "SXCU" }) },
                     navigationIcon = { if (screen != Screen.HOME) ActionIcon(R.drawable.ic_back, "Back", ::goBack, !vm.busy) },
                     actions = { if (screen == Screen.HOME) TextButton(onClick = { vm.managing = true }, enabled = !vm.busy) { Text("Manage SXCU") } },
                 )
@@ -371,9 +371,10 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
         Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (items.size > 1 || running != null || link == null) {
-                    Text(item.title, modifier = Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.titleSmall,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.title, modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                        style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (running == null) ActionIcon(R.drawable.ic_trash, "Dismiss ${item.title}", { vm.dismissItem(index) }, !vm.busy)
                 }
                 if (running != null) {
                     val transfer = item.progress

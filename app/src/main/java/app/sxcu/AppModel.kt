@@ -351,6 +351,12 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             update(i) { it.copy(link = ResultLink(shorter, true, warning)) }
         } finally { update(i) { it.copy(phase = null) } }
     }
+    fun dismissItem(i: Int) {
+        if (busy || i !in results.indices) return
+        results = results.filterIndexed { index, _ -> index != i }
+        pendingEffect = null
+        if (results.isEmpty()) dismissResult()
+    }
     fun dismissResult() { results = emptyList(); qr = null; pendingEffect = null; error = null }
     private fun operationError(e: Exception): String = when (e) {
         is UploaderError -> e.message ?: "Couldn't finish the operation."

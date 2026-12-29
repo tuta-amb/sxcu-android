@@ -59,13 +59,13 @@ def nodes():
     except (ET.ParseError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return []
 
-def node(label):
+def node(*labels):
     deadline = time.monotonic() + 45
     available = []
     while time.monotonic() < deadline:
         available = nodes()
         for n in available:
-            if label in (n.get('text'), n.get('content-desc')):
+            if n.get('text') in labels or n.get('content-desc') in labels:
                 return n
         # A freshly booted emulator can raise an unrelated "isn't responding" dialog.
         if any("isn't responding" in (n.get('text') or '') for n in available):
@@ -77,14 +77,14 @@ def node(label):
     screenshot('failure')
     print(adb('logcat', '-d', '-b', 'crash', '-t', '200').decode(errors='replace'), flush=True)
     print(adb('logcat', '-d', '-t', '300', 'AndroidRuntime:E', 'ActivityTaskManager:I', 'ActivityManager:I', '*:S').decode(errors='replace'), flush=True)
-    raise AssertionError(f'{label!r} not visible: {[n.get("text") for n in available if n.get("text")]}')
+    raise AssertionError(f'{labels!r} not visible: {[n.get("text") for n in available if n.get("text")]}')
 
-def tap(label):
+def tap(*labels):
     # A tap during a scroll is swallowed or misses, so wait for the target to stop moving.
-    before, after = None, node(label).get('bounds')
+    before, after = None, node(*labels).get('bounds')
     while before != after:
         time.sleep(.5)
-        before, after = after, node(label).get('bounds')
+        before, after = after, node(*labels).get('bounds')
     bounds = [int(i) for i in re.findall(r'\d+', after)]
     x1, y1, x2, y2 = bounds
     adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
@@ -172,7 +172,7 @@ try:
     x, y = (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
     adb('shell', 'input', 'swipe', str(x), str(y), str(x), str(y), '800')
     tap('bravo.txt')
-    tap('Open')
+    tap('Open', 'OPEN')
     node('alpha.txt')
     node('bravo.txt')
     tap('Upload')
@@ -186,6 +186,10 @@ try:
     node('https://cdn.example.org/a'); node('https://cdn.example.org/b')
     assert COUNTS == {'/upload': 1, '/shorten': 1, '/batch': 2}, COUNTS
     screenshot('08-batch-results')
+    tap('Dismiss alpha.txt')
+    node('https://cdn.example.org/b')
+    assert all(n.get('text') != 'alpha.txt' for n in nodes())
+    assert COUNTS == {'/upload': 1, '/shorten': 1, '/batch': 2}, COUNTS
     print('Two file uploads overlapped and returned the right labeled URLs.')
 finally:
     RELEASE_BATCH.set()

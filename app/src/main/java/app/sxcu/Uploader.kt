@@ -118,7 +118,7 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         url.queryParameterNames.filter(credentialName::containsMatchIn).forEach { name ->
             secrets += url.queryParameterValues(name).filterNotNull()
         }
-        val builder = Request.Builder().url(url).header("User-Agent", "SXCU-Android/1.0")
+        val builder = Request.Builder().url(url).header("User-Agent", "SXCU-Android/1.1")
         var overrideType: String? = null
         for ((header, expr) in profile.headers) {
             requireConfig(header.lowercase() !in BLOCKED_HEADERS, "The SXCU attempts to override an HTTP transport header.")

@@ -46,6 +46,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val uploader = Uploader()
     private var work: Job? = null
+    private var batchId = 0L
     private val promptLock = Mutex()
     private var promptAnswer: CompletableDeferred<String>? = null
     var prompt by mutableStateOf<Prompt?>(null)
@@ -289,6 +290,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
                 progress = data.file?.length?.takeIf { it >= 0 }?.let { Transfer(0, it, 0) })
         }
         picked = emptyList(); text = ""; url = ""; shareInput = false
+        val currentBatch = ++batchId
         val finished = BooleanArray(items.size)
         val batch = Semaphore(4)
         try {
@@ -299,7 +301,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
                             update(i) { it.copy(phase = if (data.kind == Destination.SHORTEN) "Shortening" else "Uploading") }
                             var credential = false
                             var link = uploader.run(profilesByKind.getValue(data.kind), data, ::ask, { transfer ->
-                                launchProgress(i, transfer)
+                                launchProgress(currentBatch, i, transfer)
                             }) { credential = true }
                             var shortened = data.kind == Destination.SHORTEN
                             var warning: String? = null
@@ -344,8 +346,9 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             results = results.map { row -> if (row.phase != null) row.copy(phase = null, failure = "Canceled") else row }
         }
     }
-    private fun launchProgress(i: Int, transfer: Transfer) {
+    private fun launchProgress(batch: Long, i: Int, transfer: Transfer) {
         viewModelScope.launch {
+            if (batch != batchId) return@launch
             update(i) { if (it.phase != null && it.link == null) it.copy(progress = transfer) else it }
         }
     }

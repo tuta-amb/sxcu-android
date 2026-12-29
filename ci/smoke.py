@@ -179,7 +179,7 @@ try:
     x, y = (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
     adb('shell', 'input', 'swipe', str(x), str(y), str(x), str(y), '800')
     tap('bravo.txt')
-    tap('Open', 'OPEN')
+    tap('Select', 'SELECT', 'Open', 'OPEN')
     node('alpha.txt')
     node('bravo.txt')
     tap('Upload')

@@ -2,7 +2,7 @@
 
 An Android app for ShareX v21 custom uploaders. Import the `.sxcu` files you already use, assign them to images, text, files and URL shortening, and send from the app or Android's share sheet. There's no history, service account or built-in upload host.
 
-Get `sxcu-android.apk` from **Releases** in this repository. Install it as an APK on Android 8.0 (API 26) or newer. Releases are signed with one key (certificate SHA-256 `14:92:C4:53:22:9D:4F:BB:1C:45:A9:A8:87:EF:9D:50:CB:D5:AA:64:EA:84:75:05:63:5E:E2:E5:E4:AB:93:CD`), so a newer release installs over an older one; CI's debug artifacts are separate and are not upgrade-compatible with releases.
+Get `sxcu-android.apk` from **Releases** in this repository. Install it as an APK on Android 8.0 (API 26) or newer. Releases are signed with one key (certificate SHA-256 `14:92:C4:53:22:9D:4F:BB:1C:45:A9:A8:87:EF:9D:50:CB:D5:AA:64:EA:84:75:05:63:5E:E2:E5:E4:AB:93:CD`), so a newer release installs over an older one; CI's smoke artifacts are debug-signed, separate and are not upgrade-compatible with releases.
 
 ## Screenshots
 
@@ -35,7 +35,7 @@ This is not a full ShareX port. URL sharing services, thumbnail/deletion actions
 
 ## Build
 
-Use JDK 17 and Android SDK Platform 37.1 / Build Tools 37.0.0. Run `./gradlew testDebugUnitTest lintDebug assembleDebug`. CI builds pull requests and pushes to main; a `v*` tag matching the app's version builds, validates and publishes a signed release and SHA-256 checksum after the emulator smoke test passes. Release signing uses the repository's `SXCU_SIGNING_STORE` and `SXCU_SIGNING_PASSWORD` secrets. Don't replace them when cutting a normal update.
+Use JDK 17 and Android SDK Platform 37.1 / Build Tools 37.0.0. Run `./gradlew testDebugUnitTest lintDebug assembleSmoke`. `smoke` is the minified release build signed with the debug key, and is what the emulator test drives. CI builds pull requests and pushes to main; a `v*` tag matching the app's version builds, validates and publishes a signed release and SHA-256 checksum after the emulator smoke test passes. Release signing uses the repository's `SXCU_SIGNING_STORE` and `SXCU_SIGNING_PASSWORD` secrets. Don't replace them when cutting a normal update.
 
 ## Slop disclaimer
 

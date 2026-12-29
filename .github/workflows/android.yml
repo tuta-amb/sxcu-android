@@ -105,6 +105,8 @@ jobs:
         with:
           name: emulator-screens
           path: screens/*.png
+          # A re-run must replace the failed attempt's captures, not sit beside them.
+          overwrite: true
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: [build, emulator]

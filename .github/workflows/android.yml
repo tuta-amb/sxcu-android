@@ -3,12 +3,35 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore: ['**.md', 'docs/**', UNLICENSE]
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', UNLICENSE]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      # A tagged commit gets the full tag run, so don't test it a second time on main.
+      - id: check
+        run: |
+          set -euo pipefail
+          run=true
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            tags=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'v*')
+            if grep -q "^$GITHUB_SHA" <<< "$tags"; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   build:
+    needs: [gate]
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -23,10 +46,7 @@ jobs:
       - name: Install Android platform
         run: bash ci/android-sdk.sh
       - name: Test and package
-        run: bash ./gradlew --no-daemon testDebugUnitTest lintDebug assembleSmoke
-      - name: Package release
-        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-        run: bash ./gradlew --no-daemon assembleRelease
+        run: bash ./gradlew --no-daemon testSmokeUnitTest lintSmoke assembleSmoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sxcu-smoke
@@ -36,8 +56,8 @@ jobs:
         with:
           name: unit-tests-and-lint
           path: |
-            app/build/reports/tests/testDebugUnitTest/
-            app/build/reports/lint-results-debug.html
+            app/build/reports/tests/testSmokeUnitTest/
+            app/build/reports/lint-results-smoke.html
           if-no-files-found: error
       - name: Sign and verify release APK
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
@@ -54,7 +74,7 @@ jobs:
           printf '%s' "$SIGNING_STORE" | base64 --decode > "$key"
           tools_dir="$ANDROID_SDK_ROOT/build-tools/37.0.0"
           mkdir -p release
-          "$tools_dir/zipalign" -P 16 -f -v 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools_dir/zipalign" -P 16 -f -v 4 app/build/outputs/apk/smoke/app-smoke.apk "$RUNNER_TEMP/aligned.apk"
           "$tools_dir/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias sxcu --ks-pass env:STORE_PASS --out release/sxcu-android.apk "$RUNNER_TEMP/aligned.apk"
           "$tools_dir/apksigner" verify --verbose --print-certs release/sxcu-android.apk
           # Refuse to publish with any other key: installed copies could not update.
@@ -80,8 +100,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Prepare Android SDK
-        run: bash ci/android-sdk.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sxcu-smoke
@@ -91,14 +109,35 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Cache the booted emulator
+        id: avd
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api35-google_apis-x86_64-pixel7-v1
+      - name: Create the emulator snapshot
+        if: steps.avd.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          force-avd-creation: false
+          emulator-options: '-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none'
+          script: echo snapshot saved
       - uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
           profile: pixel_7
-          emulator-options: '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none'
           disable-animations: true
+          force-avd-creation: false
+          emulator-options: '-no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim -camera-back none -camera-front none'
           script: python3 ci/smoke.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

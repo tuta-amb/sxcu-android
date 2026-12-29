@@ -14,6 +14,8 @@ android {
         versionName = "1.1.3"
     }
     buildFeatures { compose = true }
+    // Unit tests and lint use the shipped variant, so CI compiles the app once.
+    testBuildType = "smoke"
     androidResources { localeFilters += "en" }
     buildTypes {
         release {

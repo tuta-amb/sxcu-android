@@ -1,4 +1,4 @@
-"""Run in a disposable Android emulator with the CI debug build installed."""
+"""Run in a disposable Android emulator with the minified CI smoke build installed."""
 import collections
 import http.server
 import json
@@ -142,12 +142,18 @@ def prefs(batch=False):
         ET.SubElement(root, 'string', name=name).text = value
     ET.SubElement(root, 'boolean', name='shorten', value=str(not batch).lower())
     ET.SubElement(root, 'string', name='follow_up').text = 'NONE' if batch else 'QR'
-    cmd = f"run-as {PKG} sh -c 'mkdir -p shared_prefs && cat > shared_prefs/uploaders.xml'"
+    # The smoke build is not debuggable, so seed as root and hand the files back to the app.
+    home = f'/data/data/{PKG}'
+    uid = adb('shell', 'stat', '-c', '%u', home).decode().strip()
+    cmd = (f'mkdir -p {home}/shared_prefs && cat > {home}/shared_prefs/uploaders.xml && '
+           f'chown -R {uid}:{uid} {home}/shared_prefs && restorecon -R {home}/shared_prefs')
     adb('shell', cmd, data=ET.tostring(root, encoding='utf-8', xml_declaration=True))
 
 server = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Fixture)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-adb('install', '-r', 'app/build/outputs/apk/debug/app-debug.apk')
+adb('root')
+adb('wait-for-device')
+adb('install', '-r', 'app/build/outputs/apk/smoke/app-smoke.apk')
 adb('shell', 'pm', 'clear', PKG)
 adb('shell', 'wm', 'size', '1080x2160')
 adb('shell', 'wm', 'density', '420')

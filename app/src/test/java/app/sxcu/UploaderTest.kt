@@ -205,6 +205,28 @@ class UploaderTest {
         assertFalse(com.google.gson.JsonParser.parseString(renamed).asJsonObject.has("name"))
     }
 
+    @Test fun declineOccursBeforeAnyNetworkCall() = fixture { server ->
+        val p = profile(server.url("/u").toString(), """"Body":"Binary"""")
+        var started = false
+        val blocked = runCatching {
+            Uploader().run(p, UploadInput(Destination.TEXT, "pending"),
+                { throw kotlinx.coroutines.CancellationException() }, onStarting = { started = true })
+        }.exceptionOrNull()
+        assertTrue(blocked is kotlinx.coroutines.CancellationException)
+        assertFalse(started)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun signedLinksAndStructuredCredentialsRequireExplicitHandling() = fixture { server ->
+        val p = profile(server.url("/u").toString(), """"Body":"JSON","Data":"{\"api_key\":\"fixtureSecret\"}"""")
+        for (result in listOf("https://cdn.example.org/f/fixtureSecret", "https://cdn.example.org/f?X-Amz-Signature=fixture")) {
+            server.enqueue(MockResponse(body = result))
+            var sensitive = false
+            assertEquals(result, Uploader().run(p, UploadInput(Destination.TEXT, "x"), ask) { sensitive = true })
+            assertTrue(sensitive)
+        }
+    }
+
     private fun profile(endpoint: String, other: String) = Profile.parse(
         """{"Version":"21.0.0","RequestURL":${gson.toJson(endpoint)},$other}""")
 

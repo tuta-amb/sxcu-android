@@ -124,7 +124,7 @@ private fun UploaderApp(
     var rename by remember { mutableStateOf<ProfileRecord?>(null) }
     var delete by remember { mutableStateOf<ProfileRecord?>(null) }
     val results = vm.results
-    val qrLink = vm.qr?.let { results.getOrNull(it)?.link?.url }
+    val qrLink = vm.qr?.let { id -> results.firstOrNull { it.id == id }?.link?.url }
     val screen = when {
         qrLink != null -> Screen.QR
         results.isNotEmpty() -> Screen.RESULT
@@ -144,6 +144,10 @@ private fun UploaderApp(
     BackHandler(screen != Screen.HOME && vm.prompt == null) { goBack() }
     val messages = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val notice = vm.notice
+    LaunchedEffect(notice) {
+        if (notice != null) { messages.showSnackbar(notice); vm.clearNotice() }
+    }
     val copyAction: (String) -> Unit = { value ->
         copy(value)
         if (Build.VERSION.SDK_INT < 33) scope.launch { messages.showSnackbar("URL copied") }
@@ -212,7 +216,7 @@ private fun UploaderApp(
     }
     export?.let { record ->
         AlertDialog(onDismissRequest = { export = null }, title = { Text("Export SXCU?") },
-            text = { Text("The file can contain API keys.") },
+            text = { Text("This saves the entire profile unencrypted, including any API keys or other credentials it contains.") },
             confirmButton = { TextButton(onClick = {
                 exportId = record.id
                 export = null
@@ -222,7 +226,9 @@ private fun UploaderApp(
             dismissButton = { TextButton(onClick = { export = null }) { Text("Cancel") } })
     }
     // Key prompt-specific input so consecutive prompts cannot inherit one another's text.
-    vm.prompt?.let { request -> key(request) { PromptDialog(request, vm::respond) } }
+    vm.prompt?.let { request -> key(request.id) {
+        PromptDialog(request, { vm.respond(request.id, it) }, { vm.cancelBatch(request.id) })
+    } }
 }
 
 @Composable
@@ -320,7 +326,7 @@ private fun Appearance(vm: AppModel) = ScrollPage {
                     shape = SegmentedButtonDefaults.itemShape(i, ThemeMode.entries.size)) { Text(mode.label) }
             }
         }
-        TaskSwitch("OLED black", vm.oled, true) { vm.changeTheme(vm.themeMode, it) }
+        TaskSwitch("OLED black in dark mode", vm.oled, true) { vm.changeTheme(vm.themeMode, it) }
     }
 }
 
@@ -403,7 +409,7 @@ internal fun ActionIcon(icon: Int, label: String, action: () -> Unit, enabled: B
 private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) -> Unit, share: (String) -> Unit) = ScrollPage {
     val context = LocalContext.current
     fun size(n: Long) = Formatter.formatShortFileSize(context, n)
-    items.forEachIndexed { index, item ->
+    items.forEach { item -> key(item.id) {
         val link = item.link
         val running = item.phase
         Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, border = oledBorder(),
@@ -412,7 +418,7 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(item.title, modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (running == null) ActionIcon(R.drawable.ic_trash, "Dismiss ${item.title}", { vm.dismissItem(index) }, !vm.busy)
+                    if (running == null) ActionIcon(R.drawable.ic_trash, "Dismiss ${item.title}", { vm.dismissItem(item.id) }, !vm.busy)
                 }
                 if (running != null) {
                     val transfer = item.progress
@@ -420,23 +426,28 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                     Column(Modifier.fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                         else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-                        val metrics = if (transfer != null) {
+                        val metrics = if (transfer != null && transfer.hasBody) {
                             val sent = size(transfer.sent)
                             val total = transfer.total?.let { " / ${size(it)}" }.orEmpty()
                             val percent = fraction?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
-                            " · $sent$total · ${size(transfer.bytesPerSecond)}/s$percent"
+                            val rate = if (transfer.waitingForReply) "" else " · ${size(transfer.bytesPerSecond)}/s"
+                            " · $sent$total$rate$percent"
                         } else ""
                         Text("$running$metrics", style = MaterialTheme.typography.bodySmall)
                     }
                 } else if (link != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (!link.shortened && vm.selected(Destination.SHORTEN) != null) {
-                            ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(index) }, !vm.busy)
+                            ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(item.id) }, !vm.busy)
                         }
-                        SelectionContainer(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        var showUrl by remember(link.url) { mutableStateOf(false) }
+                        TextButton(onClick = { showUrl = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) {
                             Text(link.url, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                         }
-                        ActionIcon(R.drawable.ic_qr, "QR code", { vm.qr = index }, !vm.busy)
+                        if (showUrl) AlertDialog(onDismissRequest = { showUrl = false }, title = { Text("URL") },
+                            text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(link.url) } },
+                            confirmButton = { TextButton(onClick = { showUrl = false }) { Text("Close") } })
+                        ActionIcon(R.drawable.ic_qr, "QR code", { vm.qr = item.id }, !vm.busy)
                         ActionIcon(R.drawable.ic_share, "Share", { share(link.url) }, !vm.busy)
                         ActionIcon(R.drawable.ic_copy, "Copy URL", { copy(link.url) })
                     }
@@ -445,38 +456,53 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                 } else Text(item.failure ?: "No URL", modifier = Modifier.padding(6.dp), color = MaterialTheme.colorScheme.error)
             }
         }
-    }
+    } }
 }
 
 @Composable
-private fun PromptDialog(prompt: Prompt, respond: (String?) -> Unit) {
+private fun PromptDialog(request: ActivePrompt, respond: (String?) -> Unit, cancelBatch: () -> Unit) {
+    val prompt = request.prompt
+    @Composable fun Body(content: @Composable ColumnScope.() -> Unit) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            request.item?.let { Text("${request.stage}: $it", style = MaterialTheme.typography.titleSmall) }
+            content()
+        }
+    }
+    @Composable fun Cancel() {
+        Column(horizontalAlignment = Alignment.End) {
+            TextButton(onClick = { respond(null) }) { Text(if (request.batch) "Skip item" else "Cancel") }
+            if (request.batch) TextButton(onClick = cancelBatch) { Text("Cancel batch") }
+        }
+    }
     when (prompt) {
         is Prompt.Choose -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Choose a value") },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) { prompt.options.forEach { option ->
+            text = { Body { prompt.options.forEach { option ->
                 TextButton(onClick = { respond(option) }, modifier = Modifier.fillMaxWidth()) { Text(option) }
-            } } }, confirmButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
+            } } }, confirmButton = { Cancel() })
         is Prompt.Input -> {
             var value by remember(prompt) { mutableStateOf(prompt.initial) }
             AlertDialog(onDismissRequest = { respond(null) }, title = { Text(prompt.title.take(200)) },
-                text = { OutlinedTextField(value, { if (it.length <= 16384) value = it }, label = { Text("Value") }) },
+                text = { Body { OutlinedTextField(value, { if (it.length <= 16384) value = it }, label = { Text("Value") }) } },
                 confirmButton = { TextButton(onClick = { respond(value) }) { Text("Continue") } },
-                dismissButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
+                dismissButton = { Cancel() })
         }
         is Prompt.Output -> AlertDialog(onDismissRequest = { respond("") }, title = { Text(prompt.title.take(200)) },
-            text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(prompt.message.take(8192)) } },
-            confirmButton = { TextButton(onClick = { respond("") }) { Text("Close") } })
+            text = { Body { SelectionContainer { Text(prompt.message.take(8192)) } } },
+            confirmButton = { TextButton(onClick = { respond("") }) { Text("Close") } },
+            dismissButton = { if (request.batch) Cancel() })
         is Prompt.Shorten -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Shorten URL?") },
-            text = { Text("Send the full URL to ${prompt.origin}?") },
+            text = { Body { Text("Send the full URL to ${prompt.origin}?" +
+                if (prompt.sensitive) " It may contain credentials or grant access to a private file." else "") } },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Continue") } },
-            dismissButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
+            dismissButton = { Cancel() })
         is Prompt.Change -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Change destination?") },
             text = { Text("${prompt.from} → ${prompt.to}") },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Replace") } },
-            dismissButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
+            dismissButton = { Cancel() })
         is Prompt.Endpoint -> AlertDialog(onDismissRequest = { respond(null) },
             title = { Text(if (prompt.insecure) "Send over unencrypted HTTP?" else "Confirm upload destination") },
-            text = { Text("Send to ${prompt.origin}?" + if (prompt.insecure) " Anyone on the network may be able to read this request." else "") },
+            text = { Body { Text("Send to ${prompt.origin}?" + if (prompt.insecure) " Anyone on the network may be able to read this request." else "") } },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Send") } },
-            dismissButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
+            dismissButton = { Cancel() })
     }
 }

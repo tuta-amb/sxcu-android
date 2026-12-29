@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class ThemeMode(val label: String) {
     SYSTEM("System"), LIGHT("Light"), DARK("Dark");
@@ -36,10 +37,12 @@ internal data class Tasks(val shorten: Boolean = false, val copy: Boolean = fals
 internal data class ProfileRecord(val id: String, val raw: String, val profile: Profile)
 internal data class PickedFile(val uri: Uri, val name: String, val mime: String?, val length: Long)
 internal enum class InputTab(val title: String) { FILE("File"), TEXT("Text"), URL("URL") }
-internal data class ResultLink(val url: String, val shortened: Boolean, val warning: String? = null)
-internal data class ResultItem(val title: String, val progress: Transfer? = null, val phase: String? = "Waiting",
+internal data class ResultLink(val url: String, val shortened: Boolean, val warning: String? = null, val sensitive: Boolean = false)
+internal data class ResultItem(val id: String, val title: String, val progress: Transfer? = null, val phase: String? = "Waiting",
     val link: ResultLink? = null, val failure: String? = null)
-internal data class AutoEffect(val link: String, val copy: Boolean, val share: Boolean)
+internal data class AutoEffect(val rowId: String, val link: String, val copy: Boolean, val share: Boolean)
+
+internal data class ActivePrompt(val id: Long, val prompt: Prompt, val item: String?, val stage: String?, val batch: Boolean)
 
 internal class AppModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("uploaders", 0)
@@ -49,7 +52,8 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     private var batchId = 0L
     private val promptLock = Mutex()
     private var promptAnswer: CompletableDeferred<String>? = null
-    var prompt by mutableStateOf<Prompt?>(null)
+    private var promptId = 0L
+    var prompt by mutableStateOf<ActivePrompt?>(null)
         private set
     var themeMode by mutableStateOf(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme", "") } ?: ThemeMode.SYSTEM)
         private set
@@ -78,12 +82,14 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     var url by mutableStateOf("")
     var results by mutableStateOf(emptyList<ResultItem>())
         private set
+    var notice by mutableStateOf<String?>(null)
+        private set
     var error by mutableStateOf<String?>(null)
         private set
     var busy by mutableStateOf(false)
         private set
     var managing by mutableStateOf(false)
-    var qr by mutableStateOf<Int?>(null)
+    var qr by mutableStateOf<String?>(null)
     var pendingEffect by mutableStateOf<AutoEffect?>(null)
         private set
     var jumpToInput by mutableStateOf(0)
@@ -168,12 +174,30 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     }
     fun export(id: String, uri: Uri) = task {
         val record = profiles.firstOrNull { it.id == id } ?: throw UploaderError("This profile no longer exists.")
-        withContext(Dispatchers.IO) {
-            requireConfig(uri.scheme == "content", "Choose a location in Android's file picker.")
-            val out = resolver.openOutputStream(uri, "wt") ?: throw UploaderError("Couldn't export the SXCU.")
-            out.use { it.write(record.raw.toByteArray(Charsets.UTF_8)) }
+        requireConfig(uri.scheme == "content", "Choose a location in Android's file picker.")
+        notice = null
+        withContext(NonCancellable) {
+            notice = withContext(Dispatchers.IO) {
+                try {
+                    val out = resolver.openOutputStream(uri, "wt") ?: throw FileNotFoundException()
+                    out.use { it.write(record.raw.toByteArray(Charsets.UTF_8)) }
+                } catch (_: Exception) {
+                    throw UploaderError("Export failed. The chosen location may contain an incomplete file.")
+                }
+                val name = runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                }.getOrNull()
+                when {
+                    name == null -> "Exported. Check that the file ends in .sxcu."
+                    name.endsWith(".sxcu", ignoreCase = true) -> "SXCU exported"
+                    else -> "Exported. Rename the file to end in .sxcu."
+                }
+            }
         }
     }
+    fun clearNotice() { notice = null }
 
     private suspend fun describe(uri: Uri, fallbackMime: String?): PickedFile = withContext(Dispatchers.IO) {
         requireConfig(uri.scheme == "content", "Only files shared through Android's document providers are supported.")
@@ -249,17 +273,20 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             jumpToInput++
         }
     }
-    suspend fun ask(value: Prompt): String = promptLock.withLock {
+    suspend fun ask(value: Prompt): String = askFor(value, null, null, false)
+    private suspend fun askFor(value: Prompt, item: String?, stage: String?, batch: Boolean): String = promptLock.withLock {
         withContext(Dispatchers.Main.immediate) {
             val waiting = CompletableDeferred<String>()
             promptAnswer = waiting
-            prompt = value
+            prompt = ActivePrompt(++promptId, value, item, stage, batch)
             try { waiting.await() } finally { prompt = null; promptAnswer = null }
         }
     }
-    fun respond(value: String?) {
+    fun respond(id: Long, value: String?) {
+        if (prompt?.id != id) return
         if (value == null) promptAnswer?.cancel() else promptAnswer?.complete(value)
     }
+    fun cancelBatch(id: Long) { if (prompt?.id == id) stop() }
     fun shareWasCleared() { error = "Android closed the app. Share the item again if you still need it." }
     fun consumeEffect() { pendingEffect = null }
 
@@ -285,94 +312,115 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         val follow = tasks
         val shortener = selected(Destination.SHORTEN)?.profile
         val counts = items.groupingBy { it.first }.eachCount()
-        results = items.mapIndexed { i, (name, data) ->
-            ResultItem(if ((counts[name] ?: 0) > 1) "${i + 1}. $name" else name,
-                progress = data.file?.length?.takeIf { it >= 0 }?.let { Transfer(0, it, 0) })
+        val originalFiles = picked
+        val originalTab = tab
+        val originalShare = shareInput
+        val batchRows = items.mapIndexed { i, (name, _) ->
+            ResultItem(UUID.randomUUID().toString(), if ((counts[name] ?: 0) > 1) "${i + 1}. $name" else name)
         }
-        picked = emptyList(); text = ""; url = ""; shareInput = false
+        results = batchRows
         val currentBatch = ++batchId
+        val started = List(items.size) { AtomicBoolean(false) }
         val finished = BooleanArray(items.size)
         val batch = Semaphore(4)
         try {
             coroutineScope {
                 items.forEachIndexed { i, (_, data) -> launch {
+                    val row = batchRows[i]
+                    suspend fun question(value: Prompt, stage: String): String {
+                        withContext(Dispatchers.Main.immediate) { update(row.id) { it.copy(phase = "Waiting for confirmation") } }
+                        return askFor(value, row.title, stage, items.size > 1)
+                    }
                     try {
                         batch.withPermit {
-                            update(i) { it.copy(phase = if (data.kind == Destination.SHORTEN) "Shortening" else "Uploading") }
+                            val stage = if (data.kind == Destination.SHORTEN) "Shorten" else "Upload"
+                            update(row.id) { it.copy(phase = "Preparing") }
                             var credential = false
-                            var link = uploader.run(profilesByKind.getValue(data.kind), data, ::ask, { transfer ->
-                                launchProgress(currentBatch, i, transfer)
-                            }) { credential = true }
+                            var link = uploader.run(profilesByKind.getValue(data.kind), data, { question(it, stage) },
+                                progress = { launchProgress(currentBatch, row.id, it) },
+                                onStarting = { started[i].set(true) }) { credential = true }
                             var shortened = data.kind == Destination.SHORTEN
                             var warning: String? = null
-                            update(i) { it.copy(link = ResultLink(link, shortened)) }
+                            update(row.id) { it.copy(link = ResultLink(link, shortened)) }
                             if (follow.shorten && !shortened && !credential) {
                                 if (shortener == null) warning = "No shortener selected."
                                 else try {
-                                    update(i) { it.copy(phase = "Shortening", progress = null) }
-                                    link = uploader.run(shortener, UploadInput(Destination.SHORTEN, link), ::ask) { credential = true }
+                                    update(row.id) { it.copy(phase = "Shortening", progress = null) }
+                                    link = uploader.run(shortener, UploadInput(Destination.SHORTEN, link), { question(it, "Shorten") },
+                                        progress = { launchProgress(currentBatch, row.id, it, allowLink = true) }) { credential = true }
                                     shortened = true
                                 } catch (e: UploaderError) {
                                     warning = "Shortening failed: ${e.message}"
                                 }
                             }
-                            if (credential) warning = "This URL contains a request credential. Automatic actions were skipped."
-                            update(i) { it.copy(link = ResultLink(link, shortened, warning), phase = null) }
+                            if (credential) warning = "This URL may contain credentials. Automatic actions were skipped."
+                            update(row.id) { it.copy(link = ResultLink(link, shortened, warning, credential), phase = null) }
                             finished[i] = !credential
                         }
                     } catch (e: CancellationException) {
-                        update(i) { row -> row.copy(phase = null, failure = if (row.link == null) "Canceled" else null,
-                            link = row.link?.copy(warning = "Shortening canceled.")) }
+                        val status = if (started[i].get()) "Canceled. The server may have received it." else "Not sent."
+                        update(row.id) { old -> old.copy(phase = null, failure = if (old.link == null) status else null,
+                            link = old.link?.copy(warning = "Shortening canceled.")) }
                         throw e
                     } catch (e: Exception) {
                         val detail = operationError(e)
-                        update(i) { row -> row.copy(phase = null, failure = if (row.link == null) detail else null,
-                            link = row.link?.copy(warning = detail)) }
+                        update(row.id) { old -> old.copy(phase = null, failure = if (old.link == null) detail else null,
+                            link = old.link?.copy(warning = detail)) }
                     }
                 } }
             }
             val first = finished.indexOfFirst { it }
             if (first >= 0) {
-                val link = results[first].link?.url
+                val id = batchRows[first].id
+                val link = results.firstOrNull { it.id == id }?.link?.url
                 if (link != null) {
-                    if (follow.followUp == FollowUp.QR) qr = first
+                    if (follow.followUp == FollowUp.QR) qr = id
                     if (follow.copy || follow.followUp == FollowUp.SHARE) {
-                        pendingEffect = AutoEffect(link, follow.copy, follow.followUp == FollowUp.SHARE)
+                        pendingEffect = AutoEffect(id, link, follow.copy, follow.followUp == FollowUp.SHARE)
                     }
                 }
             }
         } finally {
-            // A canceled child may never have started.
-            results = results.map { row -> if (row.phase != null) row.copy(phase = null, failure = "Canceled") else row }
+            // Only items that never began a network call stay ready for another attempt.
+            if (originalTab == InputTab.FILE) picked = originalFiles.filterIndexed { i, _ -> !started[i].get() }
+            if (originalTab == InputTab.TEXT && started[0].get()) text = ""
+            if (originalTab == InputTab.URL && started[0].get()) url = ""
+            shareInput = originalShare && started.any { !it.get() }
+            results = results.map { row -> if (row.phase != null) row.copy(phase = null, failure = "Not sent.") else row }
         }
     }
-    private fun launchProgress(batch: Long, i: Int, transfer: Transfer) {
+    private fun launchProgress(batch: Long, id: String, transfer: Transfer, allowLink: Boolean = false) {
         viewModelScope.launch {
             if (batch != batchId) return@launch
-            update(i) { if (it.phase != null && it.link == null) it.copy(progress = transfer) else it }
+            update(id) { row ->
+                if (row.phase == null || (!allowLink && row.link != null)) row
+                else row.copy(progress = transfer, phase = if (transfer.waitingForReply) "Waiting for server" else "Uploading")
+            }
         }
     }
-    private fun update(i: Int, change: (ResultItem) -> ResultItem) {
-        if (i in results.indices) results = results.toMutableList().apply { this[i] = change(this[i]) }
+    private fun update(id: String, change: (ResultItem) -> ResultItem) {
+        val i = results.indexOfFirst { it.id == id }
+        if (i >= 0) results = results.toMutableList().apply { this[i] = change(this[i]) }
     }
-    fun shortenResult(i: Int) = task {
-        val current = results.getOrNull(i)?.link ?: return@task
+    fun shortenResult(id: String) = task {
+        val row = results.firstOrNull { it.id == id } ?: return@task
+        val current = row.link ?: return@task
         val shortener = selected(Destination.SHORTEN)?.profile ?: return@task
         if (current.shortened) return@task
-        ask(Prompt.Shorten(shortener.originLabel))
-        update(i) { it.copy(phase = "Shortening", progress = null) }
+        askFor(Prompt.Shorten(shortener.originLabel, current.sensitive), row.title, "Shorten", false)
+        update(id) { it.copy(phase = "Shortening", progress = null) }
         try {
-            var warning: String? = null
-            val shorter = uploader.run(shortener, UploadInput(Destination.SHORTEN, current.url), ::ask) {
-                warning = "This URL contains a request credential."
-            }
-            update(i) { it.copy(link = ResultLink(shorter, true, warning)) }
-        } finally { update(i) { it.copy(phase = null) } }
+            var sensitive = false
+            val shorter = uploader.run(shortener, UploadInput(Destination.SHORTEN, current.url),
+                { askFor(it, row.title, "Shorten", false) }) { sensitive = true }
+            val warning = if (sensitive) "This URL may contain credentials." else null
+            update(id) { it.copy(link = ResultLink(shorter, true, warning, sensitive)) }
+        } finally { update(id) { it.copy(phase = null) } }
     }
-    fun dismissItem(i: Int) {
-        if (busy || i !in results.indices) return
-        results = results.filterIndexed { index, _ -> index != i }
-        pendingEffect = null
+    fun dismissItem(id: String) {
+        if (busy || results.none { it.id == id }) return
+        results = results.filterNot { it.id == id }
+        if (pendingEffect?.rowId == id) pendingEffect = null
         if (results.isEmpty()) dismissResult()
     }
     fun dismissResult() { results = emptyList(); qr = null; pendingEffect = null; error = null }

@@ -129,7 +129,7 @@ try:
     tap('Back')
     tap('Appearance')
     tap('Dark')
-    tap('OLED black')
+    tap('OLED black in dark mode')
     screenshot('09-appearance')
     adb('shell', 'am', 'force-stop', PKG)
     prefs()
@@ -142,6 +142,13 @@ try:
     node('Shared to SXCU')
     screenshot('04-shared-input')
     assert not COUNTS, COUNTS
+    tap('Upload')
+    node('Send over unencrypted HTTP?')
+    tap('Cancel')
+    node('Not sent.')
+    assert not COUNTS, COUNTS
+    tap('Back')
+    node('sxcu-smoke-test')
     tap('Upload')
     node('Send over unencrypted HTTP?')
     tap('Send')

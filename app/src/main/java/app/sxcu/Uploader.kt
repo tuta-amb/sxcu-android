@@ -34,28 +34,29 @@ internal data class UploadInput(val kind: Destination, val text: String = "", va
     val filename: String get() = file?.name ?: if (kind == Destination.TEXT) "text-${System.currentTimeMillis()}.txt" else ""
 }
 
-internal data class Transfer(val sent: Long, val total: Long?, val bytesPerSecond: Long) {
+internal data class Transfer(val sent: Long, val total: Long?, val bytesPerSecond: Long, val waitingForReply: Boolean = false, val hasBody: Boolean = true) {
     val fraction: Float? get() = total?.takeIf { it > 0 }?.let { (sent.toDouble() / it).coerceIn(0.0, 1.0).toFloat() }
 }
 
 internal class Uploader(private val http: OkHttpClient = client()) {
     /** [onCredential] fires when the returned URL repeats a credential that was sent in the request. */
     suspend fun run(profile: Profile, input: UploadInput, ask: Ask, progress: ((Transfer) -> Unit)? = null,
-        onCredential: () -> Unit = {},
+        onStarting: () -> Unit = {}, onCredential: () -> Unit = {},
     ): String = withContext(Dispatchers.IO) {
         try {
             val fname = input.filename
             val secrets = mutableListOf<String>()
             var request = buildRequest(profile, input, fname, ask, secrets)
             val endpoint = request.url
-            if (!endpoint.isHttps || profile.hostLabel == "Dynamic endpoint") {
+            if (!endpoint.isHttps || profile.originLabel != origin(endpoint)) {
                 ask(Prompt.Endpoint(origin(endpoint), !endpoint.isHttps))
             }
             if (progress != null) {
                 val body = request.body
-                if (body != null) request = request.newBuilder().method(request.method, tracked(body, progress)).build()
-                else progress(Transfer(0, 0, 0))
+                if (body != null && body.contentLength() != 0L) request = request.newBuilder().method(request.method, tracked(body, progress)).build()
+                else progress(Transfer(0, null, 0, waitingForReply = true, hasBody = false))
             }
+            onStarting()
             val reply = response(request).let { first ->
                 var result = first
                 var hops = 0
@@ -83,7 +84,8 @@ internal class Uploader(private val http: OkHttpClient = client()) {
             val value = if (profile.url.isEmpty()) reply.reply.text else expansion.expand(profile.url)
             val link = httpLink(value) ?: throw UploaderError("The request succeeded, but the SXCU did not return an HTTP(S) URL. Check its URL template before resending.")
             val decoded = runCatching { URLDecoder.decode(link, "UTF-8") }.getOrDefault(link)
-            if (secrets.any { it.length >= 4 && (it in link || it in decoded) }) onCredential()
+            val resultHasAuth = link.toHttpUrlOrNull()?.queryParameterNames?.any(::sensitiveQueryName) == true
+            if (resultHasAuth || secrets.any { it.length >= 4 && (it in link || it in decoded) }) onCredential()
             link
         } catch (e: UploaderError) { throw e }
         catch (e: CancellationException) { throw e }
@@ -165,6 +167,7 @@ internal class Uploader(private val http: OkHttpClient = client()) {
                 form.joinToString("&").toByteArray().toRequestBody("application/x-www-form-urlencoded".toMediaType())
             }
             Body.JSON, Body.XML -> {
+                collectStructuredSecrets(profile.body, profile.data, secrets)
                 val bytes = bodyFields.replace(nameTokens(profile.data, time, escaped = false)) { match ->
                     val value = if (match.value.equals("{input}", true)) input.text else fname
                     if (profile.body == Body.JSON) jsonString(value).drop(1).dropLast(1) else value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -183,20 +186,41 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         return builder.method(profile.method.name, finalBody).build()
     }
 
+    private fun collectStructuredSecrets(type: Body, source: String, secrets: MutableList<String>) {
+        // Only consider named credential fields. Don't mistake uploaded text for a secret.
+        if (type == Body.JSON) {
+            fun visit(node: com.google.gson.JsonElement, depth: Int) {
+                if (depth >= 20) return
+                if (node.isJsonArray) node.asJsonArray.forEach { visit(it, depth + 1) }
+                if (node.isJsonObject) node.asJsonObject.entrySet().forEach { (key, value) ->
+                    if (credentialName.containsMatchIn(key) && value.isJsonPrimitive) secrets += value.asString
+                    else visit(value, depth + 1)
+                }
+            }
+            runCatching { visit(gson.fromJson(source, com.google.gson.JsonElement::class.java), 0) }
+        } else {
+            simpleXmlField.findAll(source).forEach { field ->
+                if (credentialName.containsMatchIn(field.groupValues[1])) secrets += field.groupValues[2]
+            }
+        }
+    }
+
     private fun tracked(body: RequestBody, report: (Transfer) -> Unit) = object : RequestBody() {
         override fun contentType() = body.contentType()
         override fun contentLength() = body.contentLength()
         override fun isOneShot() = body.isOneShot()
         override fun writeTo(sink: BufferedSink) {
             val total = contentLength().takeIf { it >= 0 }
-            val start = System.nanoTime()
-            var last = start
+            var last = System.nanoTime()
+            var lastSent = 0L
             var sent = 0L
+            report(Transfer(0, total, 0))
             fun update(now: Long) {
-                report(Transfer(sent, total, (sent / ((now - start).coerceAtLeast(1_000_000) / 1e9)).toLong()))
+                val rate = ((sent - lastSent) / ((now - last).coerceAtLeast(1_000_000) / 1e9)).toLong()
+                report(Transfer(sent, total, rate))
                 last = now
+                lastSent = sent
             }
-            update(start)
             val output = object : ForwardingSink(sink) {
                 override fun write(source: Buffer, byteCount: Long) {
                     super.write(source, byteCount)
@@ -207,7 +231,7 @@ internal class Uploader(private val http: OkHttpClient = client()) {
             }.buffer()
             body.writeTo(output)
             output.emit()
-            update(System.nanoTime())
+            report(Transfer(sent, total, 0, waitingForReply = true))
         }
     }
 
@@ -240,6 +264,13 @@ internal class Uploader(private val http: OkHttpClient = client()) {
         private const val MAX_REPLY = 1_048_576L
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val BLOCKED_HEADERS = setOf("host", "content-length", "transfer-encoding", "connection", "proxy-authorization", "upgrade", "te", "trailer")
+        private val simpleXmlField = Regex("<([A-Za-z_][A-Za-z0-9_:-]*)>([^<]{1,8192})</\\1>")
+        private fun sensitiveQueryName(key: String): Boolean {
+            val k = key.lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }
+            return k in setOf("key", "apikey", "token", "accesstoken", "authtoken", "sessiontoken", "password", "passwd",
+                "sig", "signature", "policy", "credential", "auth", "authorization") ||
+                k.startsWith("xamz") || k.startsWith("xgoog") || k.endsWith("signature")
+        }
         private val credentialName = Regex("key|token|secret|auth|passw|pwd|credential|session|sig", RegexOption.IGNORE_CASE)
         // Android's ICU engine, unlike the JVM running unit tests, rejects a bare closing brace.
         private val bodyFields = Regex("\\{(?:input|filename)\\}", RegexOption.IGNORE_CASE)

@@ -246,6 +246,7 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
             FilledTonalButton(onClick = { vm.managing = true }, enabled = !vm.busy) { Text("Import SXCU") }
         } else {
             Destination.entries.forEach { kind -> DestinationPicker(vm, kind) }
+            TaskSwitch("Split mixed uploads by type", vm.splitMixed, !vm.busy, vm::changeSplitMixed)
         }
     }
     Section("After upload tasks") {
@@ -274,16 +275,6 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
                     }
                     vm.picked.take(4).forEach { file -> Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     if (vm.picked.size > 4) Text("+${vm.picked.size - 4} files")
-                    if (vm.picked.any { it.mime?.startsWith("image/") == true }) {
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            listOf(Destination.IMAGE, Destination.FILE).forEachIndexed { i, option ->
-                                SegmentedButton(selected = vm.documentKind == option, onClick = { vm.documentKind = option },
-                                    shape = SegmentedButtonDefaults.itemShape(index = i, count = 2), enabled = !vm.busy) {
-                                    Text(if (option == Destination.IMAGE) "Images separately" else "All as files")
-                                }
-                            }
-                        }
-                    }
                 }
                 InputTab.TEXT -> {
                     OutlinedTextField(vm.text, { if (it.length <= 1_048_576) vm.text = it }, Modifier.fillMaxWidth(),
@@ -452,6 +443,7 @@ private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) 
                             " · $sent$total$rate$percent"
                         } else ""
                         Text("$running$metrics", style = MaterialTheme.typography.bodySmall)
+                        item.destination?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
                 } else if (link != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

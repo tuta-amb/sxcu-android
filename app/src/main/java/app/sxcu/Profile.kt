@@ -16,6 +16,10 @@ internal enum class Destination(val title: String, val flag: String, val bit: In
     IMAGE("Images", "ImageUploader", 1), TEXT("Text", "TextUploader", 2),
     FILE("Files", "FileUploader", 4), SHORTEN("URL shortener", "URLShortener", 8)
 }
+
+/** All images go to the image host, anything else to the file host, unless mixed batches are split. */
+internal fun uploadKind(isImage: Boolean, allImages: Boolean, splitMixed: Boolean, hasImageHost: Boolean): Destination =
+    if (hasImageHost && isImage && (allImages || splitMixed)) Destination.IMAGE else Destination.FILE
 internal enum class Body { None, MultipartFormData, FormURLEncoded, JSON, XML, Binary }
 internal enum class Method { GET, POST, PUT, PATCH, DELETE }
 internal val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()

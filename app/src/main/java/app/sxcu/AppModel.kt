@@ -39,7 +39,7 @@ internal data class PickedFile(val uri: Uri, val name: String, val mime: String?
 internal enum class InputTab(val title: String) { FILE("File"), TEXT("Text"), URL("URL") }
 internal data class ResultLink(val url: String, val shortened: Boolean, val warning: String? = null, val sensitive: Boolean = false)
 internal data class ResultItem(val id: String, val title: String, val progress: Transfer? = null, val phase: String? = "Waiting",
-    val link: ResultLink? = null, val failure: String? = null)
+    val link: ResultLink? = null, val failure: String? = null, val destination: String? = null)
 internal data class AutoEffect(val rowId: String, val link: String, val copy: Boolean, val share: Boolean)
 
 internal data class ActivePrompt(val id: Long, val prompt: Prompt, val item: String?, val stage: String?, val batch: Boolean)
@@ -77,7 +77,12 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     var tab by mutableStateOf(InputTab.FILE)
     var picked by mutableStateOf(emptyList<PickedFile>())
         private set
-    var documentKind by mutableStateOf(Destination.FILE)
+    var splitMixed by mutableStateOf(prefs.getBoolean("split_mixed", false))
+        private set
+    fun changeSplitMixed(value: Boolean) {
+        splitMixed = value
+        prefs.edit().putBoolean("split_mixed", value).apply()
+    }
     var text by mutableStateOf("")
     var url by mutableStateOf("")
     var results by mutableStateOf(emptyList<ResultItem>())
@@ -226,11 +231,11 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         requireConfig(uris.size <= 40, "Choose up to 40 files at a time.")
         val files = uris.distinct().map { describe(it, fallbackMime) }
         picked = files
-        documentKind = if (files.any { it.isImage }) Destination.IMAGE else Destination.FILE
         tab = InputTab.FILE
     }
     private val PickedFile.isImage: Boolean get() = mime?.startsWith("image/") == true
-    private fun kindFor(file: PickedFile) = if (documentKind == Destination.IMAGE && file.isImage) Destination.IMAGE else Destination.FILE
+    private fun kindFor(file: PickedFile) = uploadKind(file.isImage, picked.all { it.isImage }, splitMixed,
+        selected(Destination.IMAGE) != null)
     fun inputDestinations(): List<Destination> = when (tab) {
         InputTab.FILE -> picked.map(::kindFor).distinct().ifEmpty { listOf(Destination.FILE) }
         InputTab.TEXT -> listOf(Destination.TEXT)
@@ -238,6 +243,8 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     }
     fun receive(intent: Intent) {
         if (intent.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
+        // Reopening from Recents replays the old share. Sharing uploads at once, so never replay it.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (busy) { error = "An upload or import is still running. Share again once it finishes."; return }
         task {
             picked = emptyList(); text = ""; url = ""; pendingEffect = null; results = emptyList(); qr = null; shareInput = false
@@ -271,6 +278,8 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             settings = false
             shareInput = true
             jumpToInput++
+            // A share is the request to upload. Endpoint and credential prompts still apply.
+            send()
         }
     }
     suspend fun ask(value: Prompt): String = askFor(value, null, null, false)
@@ -290,7 +299,8 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     fun shareWasCleared() { error = "Android closed the app. Share the item again if you still need it." }
     fun consumeEffect() { pendingEffect = null }
 
-    fun submit() = task {
+    fun submit() = task { send() }
+    private suspend fun send() {
         val items = when (tab) {
             InputTab.FILE -> picked.map { file ->
                 file.name to UploadInput(kindFor(file), file = UploadFile(file.name, file.mime, file.length) {
@@ -315,8 +325,11 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         val originalFiles = picked
         val originalTab = tab
         val originalShare = shareInput
-        val batchRows = items.mapIndexed { i, (name, _) ->
-            ResultItem(UUID.randomUUID().toString(), if ((counts[name] ?: 0) > 1) "${i + 1}. $name" else name)
+        val batchRows = items.mapIndexed { i, (name, data) ->
+            val host = profilesByKind.getValue(data.kind).originLabel
+            val via = shortener?.originLabel?.takeIf { follow.shorten && data.kind != Destination.SHORTEN }
+            ResultItem(UUID.randomUUID().toString(), if ((counts[name] ?: 0) > 1) "${i + 1}. $name" else name,
+                destination = "To $host" + via?.let { ", then $it" }.orEmpty())
         }
         results = batchRows
         val currentBatch = ++batchId

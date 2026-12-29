@@ -15,6 +15,19 @@ import kotlinx.coroutines.coroutineScope
 class UploaderTest {
     private val ask: Ask = { check(it is Prompt.Endpoint); "" }
 
+    @Test fun routesBatchesByContent() {
+        fun route(batch: List<Boolean>, split: Boolean = false, imageHost: Boolean = true) =
+            batch.map { uploadKind(it, batch.all { image -> image }, split, imageHost) }
+        val image = Destination.IMAGE
+        val file = Destination.FILE
+        assertEquals(listOf(image), route(listOf(true)))
+        assertEquals(listOf(image, image), route(listOf(true, true)))
+        assertEquals(listOf(file, file), route(listOf(true, false)))
+        assertEquals(listOf(image, file), route(listOf(true, false), split = true))
+        assertEquals(listOf(file), route(listOf(false), split = true))
+        assertEquals(listOf(file), route(listOf(true), imageHost = false))
+    }
+
     @Test fun numericAndStringDestinationsAndLegacyRejection() {
         val p = profile("https://example.org/upload", """"DestinationType": 5,"Body":1,"FileFormName":"upload"""")
         assertTrue(p.supports(Destination.IMAGE)); assertTrue(p.supports(Destination.FILE))

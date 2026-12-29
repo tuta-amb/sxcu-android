@@ -190,16 +190,16 @@ try:
     screenshot('03-profiles')
     adb('shell', 'am', 'start', '-n', COMPONENT, '-a', 'android.intent.action.SEND', '-t', 'text/plain',
         '--es', 'android.intent.extra.TEXT', 'sxcu-smoke-test')
-    node('Shared to SXCU')
-    screenshot('04-shared-input')
-    assert not COUNTS, COUNTS
-    tap('Upload')
+    # Sharing starts the upload itself. The unencrypted-HTTP prompt still holds it back.
     node('Send over unencrypted HTTP?')
+    assert not COUNTS, COUNTS
     tap('Cancel')
     node('Not sent.')
     assert not COUNTS, COUNTS
     tap('Back')
+    node('Shared to SXCU')
     node('sxcu-smoke-test')
+    screenshot('04-shared-input')
     tap('Upload')
     node('Send over unencrypted HTTP?')
     tap('Send')
@@ -220,6 +220,10 @@ try:
         adb('push', str(location), '/sdcard/Download/' + name)
     adb('shell', 'am', 'start', '-n', COMPONENT, '-a', 'android.intent.action.SEND', '-t', 'text/plain',
         '--es', 'android.intent.extra.TEXT', 'batch-input')
+    node('Send over unencrypted HTTP?')
+    tap('Cancel')
+    node('Not sent.')
+    tap('Back')
     node('Shared to SXCU')
     tap('File')
     tap('Choose files')
@@ -253,7 +257,14 @@ try:
     for text in ('again-1', 'again-2'):
         adb('shell', 'am', 'start', '-W', '-f', '0x18080000', '-n', COMPONENT, '-a', 'android.intent.action.SEND',
             '-t', 'text/plain', '--es', 'android.intent.extra.TEXT', text)
-        node(text)
+        node('Send over unencrypted HTTP?')
+        tap('Cancel')
+        node('Not sent.')
+    # A share replayed from Recents must not upload again.
+    adb('shell', 'am', 'start', '-W', '-f', '0x10100000', '-n', COMPONENT, '-a', 'android.intent.action.SEND',
+        '-t', 'text/plain', '--es', 'android.intent.extra.TEXT', 'replayed')
+    time.sleep(3)
+    assert all(n.get('text') != 'Send over unencrypted HTTP?' for n in nodes())
     stack = adb('shell', 'dumpsys', 'activity', 'activities').decode(errors='replace')
     instances = set(re.findall(r'ActivityRecord\{(\w+) u\d+ app\.sxcu/\.MainActivity', stack))
     assert len(instances) == 1, instances

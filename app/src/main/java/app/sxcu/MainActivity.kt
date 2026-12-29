@@ -32,6 +32,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import android.text.format.Formatter
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
@@ -45,7 +48,7 @@ class MainActivity : ComponentActivity() {
         if (!model.hasHandledLaunchIntent) {
             model.hasHandledLaunchIntent = true
             if (savedInstanceState == null) model.receive(intent)
-            else if (intent.action == Intent.ACTION_SEND) model.shareWasCleared()
+            else if (intent.action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) model.shareWasCleared()
         }
         setContent {
             val dark = isSystemInDarkTheme()
@@ -96,18 +99,26 @@ private fun UploaderApp(
         if (uri != null) vm.import(uri, replaceId)
         replaceId = null
     }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.pick(uri) }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), vm::pick)
+    var exportId by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) exportId?.let { vm.export(it, uri) }
+        exportId = null
+    }
+    var export by remember { mutableStateOf<ProfileRecord?>(null) }
+    var rename by remember { mutableStateOf<ProfileRecord?>(null) }
     var delete by remember { mutableStateOf<ProfileRecord?>(null) }
-    val result = vm.result
+    val results = vm.results
+    val qrLink = vm.qr?.let { results.getOrNull(it)?.link?.url }
     val screen = when {
-        vm.qr && result != null -> Screen.QR
-        result != null -> Screen.RESULT
+        qrLink != null -> Screen.QR
+        results.isNotEmpty() -> Screen.RESULT
         vm.managing -> Screen.PROFILES
         else -> Screen.HOME
     }
     fun goBack() {
         when (screen) {
-            Screen.QR -> vm.qr = false
+            Screen.QR -> vm.qr = null
             Screen.RESULT -> if (!vm.busy) vm.dismissResult()
             Screen.PROFILES -> if (!vm.busy) vm.managing = false
             Screen.HOME -> Unit
@@ -120,15 +131,15 @@ private fun UploaderApp(
         copy(value)
         if (Build.VERSION.SDK_INT < 33) scope.launch { messages.showSnackbar("URL copied") }
     }
-    if (screen == Screen.QR && result != null) {
-        showQr(result.url) { vm.qr = false }
+    if (screen == Screen.QR && qrLink != null) {
+        showQr(qrLink) { vm.qr = null }
     } else {
         Scaffold(
             modifier = Modifier.imePadding(),
             topBar = {
                 TopAppBar(
                     title = { Text(when (screen) { Screen.PROFILES -> "SXCU profiles"; Screen.RESULT -> "Result"; else -> "SXCU" }) },
-                    navigationIcon = { if (screen != Screen.HOME) TextButton(onClick = ::goBack, enabled = !vm.busy) { Text("Back") } },
+                    navigationIcon = { if (screen != Screen.HOME) ActionIcon(R.drawable.ic_back, "Back", ::goBack, !vm.busy) },
                     actions = { if (screen == Screen.HOME) TextButton(onClick = { vm.managing = true }, enabled = !vm.busy) { Text("Manage SXCU") } },
                 )
             },
@@ -136,9 +147,9 @@ private fun UploaderApp(
         ) { inset ->
             Column(Modifier.fillMaxSize().padding(inset)) {
                 if (vm.busy) {
-                    LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                    if (screen != Screen.RESULT) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Working…", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.weight(1f))
                         TextButton(onClick = vm::stop) { Text("Cancel") }
                     }
                 }
@@ -157,8 +168,8 @@ private fun UploaderApp(
                         Screen.PROFILES -> Profiles(vm, {
                             replaceId = it
                             importFile.launch(arrayOf("*/*"))
-                        }) { delete = it }
-                        Screen.RESULT -> if (result != null) ResultScreen(vm, result, copyAction, share)
+                        }, { delete = it }, { rename = it }, { export = it })
+                        Screen.RESULT -> ResultsScreen(vm, results, copyAction, share)
                         Screen.QR -> Unit
                     }
                 }
@@ -170,6 +181,24 @@ private fun UploaderApp(
             text = { Text("${record.profile.name} will be removed from the app.") },
             confirmButton = { TextButton(onClick = { delete = null; vm.delete(record.id) }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { delete = null }) { Text("Cancel") } })
+    }
+    rename?.let { record ->
+        var name by remember(record.id) { mutableStateOf(record.profile.name) }
+        AlertDialog(onDismissRequest = { rename = null }, title = { Text("Rename SXCU") },
+            text = { OutlinedTextField(name, { if (it.length <= 100) name = it }, singleLine = true, label = { Text("Name") }) },
+            confirmButton = { TextButton(onClick = { rename = null; vm.rename(record.id, name) }, enabled = name.isNotBlank()) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { rename = null }) { Text("Cancel") } })
+    }
+    export?.let { record ->
+        AlertDialog(onDismissRequest = { export = null }, title = { Text("Export SXCU?") },
+            text = { Text("The file can contain API keys.") },
+            confirmButton = { TextButton(onClick = {
+                exportId = record.id
+                export = null
+                val base = record.profile.name.filterNot { it in "\\/:*?\"<>|" || it.isISOControl() }.trim().take(100).ifBlank { "Uploader" }
+                exportFile.launch("$base.sxcu")
+            }) { Text("Choose location") } },
+            dismissButton = { TextButton(onClick = { export = null }) { Text("Cancel") } })
     }
     // Key prompt-specific input so consecutive prompts cannot inherit one another's text.
     vm.prompt?.let { request -> key(request) { PromptDialog(request, vm::respond) } }
@@ -212,47 +241,47 @@ private fun Home(vm: AppModel, pick: () -> Unit) = ScrollPage {
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = InputTab.entries.size), enabled = !vm.busy) { Text(mode.title) }
                 }
             }
-            val kind = when (vm.tab) {
+            when (vm.tab) {
                 InputTab.FILE -> {
-                    FilledTonalButton(onClick = pick, enabled = !vm.busy) { Text(if (vm.picked == null) "Choose file" else "Change file") }
-                    vm.picked?.let { file ->
-                        Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (file.mime?.startsWith("image/") == true) {
-                            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                                listOf(Destination.IMAGE, Destination.FILE).forEachIndexed { i, option ->
-                                    SegmentedButton(selected = vm.documentKind == option, onClick = { vm.documentKind = option },
-                                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 2), enabled = !vm.busy) {
-                                        Text(if (option == Destination.IMAGE) "As image" else "As file")
-                                    }
+                    FilledTonalButton(onClick = pick, enabled = !vm.busy) {
+                        Text(if (vm.picked.isEmpty()) "Choose files" else "Change files")
+                    }
+                    vm.picked.take(4).forEach { file -> Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (vm.picked.size > 4) Text("+${vm.picked.size - 4} files")
+                    if (vm.picked.any { it.mime?.startsWith("image/") == true }) {
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            listOf(Destination.IMAGE, Destination.FILE).forEachIndexed { i, option ->
+                                SegmentedButton(selected = vm.documentKind == option, onClick = { vm.documentKind = option },
+                                    shape = SegmentedButtonDefaults.itemShape(index = i, count = 2), enabled = !vm.busy) {
+                                    Text(if (option == Destination.IMAGE) "Images separately" else "All as files")
                                 }
                             }
                         }
                     }
-                    vm.documentKind
                 }
                 InputTab.TEXT -> {
                     OutlinedTextField(vm.text, { if (it.length <= 1_048_576) vm.text = it }, Modifier.fillMaxWidth(),
                         enabled = !vm.busy, label = { Text("Text to upload") }, minLines = 3, maxLines = 6)
-                    Destination.TEXT
                 }
                 InputTab.URL -> {
                     OutlinedTextField(vm.url, { if (it.length <= 16_384) vm.url = it }, Modifier.fillMaxWidth(),
                         enabled = !vm.busy, label = { Text("URL to shorten") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                    Destination.SHORTEN
                 }
             }
-            val target = vm.selected(kind)?.profile
-            if (target != null) {
-                Text("To ${target.name} · ${target.originLabel}", style = MaterialTheme.typography.bodyMedium)
-                val shortener = vm.selected(Destination.SHORTEN)?.profile
-                if (vm.tasks.shorten && kind != Destination.SHORTEN && shortener != null) {
-                    Text("Result URL goes to ${shortener.name} · ${shortener.originLabel}", style = MaterialTheme.typography.bodyMedium)
-                }
+            val kinds = vm.inputDestinations()
+            kinds.forEach { kind ->
+                val target = vm.selected(kind)?.profile
+                if (target != null) Text("${if (kinds.size == 1) "To" else kind.title} ${target.name} · ${target.originLabel}",
+                    style = MaterialTheme.typography.bodyMedium)
+                else Text("Choose a destination for ${kind.title.lowercase()}.", style = MaterialTheme.typography.bodyMedium)
             }
-            else Text("Choose a destination for ${kind.title.lowercase()}.", style = MaterialTheme.typography.bodyMedium)
-            val ready = when (vm.tab) { InputTab.FILE -> vm.picked != null; InputTab.TEXT -> vm.text.isNotEmpty(); InputTab.URL -> vm.url.isNotBlank() }
-            Button(onClick = vm::submit, enabled = ready && target != null && !vm.busy, modifier = Modifier.fillMaxWidth()) {
+            val shortener = vm.selected(Destination.SHORTEN)?.profile
+            if (vm.tasks.shorten && vm.tab != InputTab.URL && shortener != null) {
+                Text("Result URLs go to ${shortener.originLabel}", style = MaterialTheme.typography.bodyMedium)
+            }
+            val ready = when (vm.tab) { InputTab.FILE -> vm.picked.isNotEmpty(); InputTab.TEXT -> vm.text.isNotEmpty(); InputTab.URL -> vm.url.isNotBlank() }
+            Button(onClick = vm::submit, enabled = ready && kinds.all { vm.selected(it) != null } && !vm.busy, modifier = Modifier.fillMaxWidth()) {
                 Text(if (vm.tab == InputTab.URL) "Shorten URL" else "Upload")
             }
         }
@@ -302,8 +331,11 @@ private fun TaskSwitch(label: String, value: Boolean, enabled: Boolean, onChange
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRecord) -> Unit) = ScrollPage {
+private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRecord) -> Unit,
+    rename: (ProfileRecord) -> Unit, export: (ProfileRecord) -> Unit,
+) = ScrollPage {
     Button(onClick = { import(null) }, modifier = Modifier.fillMaxWidth(), enabled = !vm.busy) { Text("Import SXCU") }
     if (vm.profiles.isEmpty()) Text("Only import SXCU files you trust.")
     vm.profiles.forEach { record ->
@@ -312,8 +344,10 @@ private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRe
             Text(Destination.entries.filter(record.profile::preferred).ifEmpty {
                 Destination.entries.filter(record.profile::supports)
             }.joinToString(" · ") { it.title }, style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { import(record.id) }, enabled = !vm.busy) { Text("Replace file") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { import(record.id) }, enabled = !vm.busy) { Text("Replace") }
+                TextButton(onClick = { rename(record) }, enabled = !vm.busy) { Text("Rename") }
+                TextButton(onClick = { export(record) }, enabled = !vm.busy) { Text("Export") }
                 TextButton(onClick = { delete(record) }, enabled = !vm.busy) { Text("Delete") }
             }
         }
@@ -321,23 +355,58 @@ private fun Profiles(vm: AppModel, import: (String?) -> Unit, delete: (ProfileRe
 }
 
 @Composable
-private fun ResultScreen(vm: AppModel, result: ResultLink, copy: (String) -> Unit, share: (String) -> Unit) = ScrollPage {
-    Section(if (result.shortened) "Shortened URL" else "Upload URL") {
-        SelectionContainer { Text(result.url, style = MaterialTheme.typography.titleMedium) }
-        result.warning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+internal fun ActionIcon(icon: Int, label: String, action: () -> Unit, enabled: Boolean = true) {
+    IconButton(onClick = action, enabled = enabled) {
+        Icon(painterResource(icon), contentDescription = label)
     }
-    Button(onClick = { copy(result.url) }, modifier = Modifier.fillMaxWidth(), enabled = !vm.busy) { Text("Copy URL") }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        FilledTonalButton(onClick = { share(result.url) }, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("Share") }
-        FilledTonalButton(onClick = { vm.qr = true }, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("QR code") }
+}
+
+@Composable
+private fun ResultsScreen(vm: AppModel, items: List<ResultItem>, copy: (String) -> Unit, share: (String) -> Unit) = ScrollPage {
+    val context = LocalContext.current
+    fun size(n: Long) = Formatter.formatShortFileSize(context, n)
+    items.forEachIndexed { index, item ->
+        val link = item.link
+        val running = item.phase
+        Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (items.size > 1 || running != null || link == null) {
+                    Text(item.title, modifier = Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (running != null) {
+                    val transfer = item.progress
+                    val fraction = transfer?.fraction
+                    Column(Modifier.fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        val metrics = if (transfer != null) {
+                            val sent = size(transfer.sent)
+                            val total = transfer.total?.let { " / ${size(it)}" }.orEmpty()
+                            val percent = fraction?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
+                            " · $sent$total · ${size(transfer.bytesPerSecond)}/s$percent"
+                        } else ""
+                        Text("$running$metrics", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (link != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (!link.shortened && vm.selected(Destination.SHORTEN) != null) {
+                            ActionIcon(R.drawable.ic_shorten, "Shorten URL", { vm.shortenResult(index) }, !vm.busy)
+                        }
+                        SelectionContainer(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                            Text(link.url, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        ActionIcon(R.drawable.ic_qr, "QR code", { vm.qr = index }, !vm.busy)
+                        ActionIcon(R.drawable.ic_share, "Share", { share(link.url) }, !vm.busy)
+                        ActionIcon(R.drawable.ic_copy, "Copy URL", { copy(link.url) })
+                    }
+                    link.warning?.let { Text(it, modifier = Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall) }
+                } else Text(item.failure ?: "No URL", modifier = Modifier.padding(6.dp), color = MaterialTheme.colorScheme.error)
+            }
+        }
     }
-    OutlinedButton(onClick = vm::shortenResult, enabled = !vm.busy && !result.shortened && vm.selected(Destination.SHORTEN) != null,
-        modifier = Modifier.fillMaxWidth()) { Text("Replace with shortened URL") }
-    val shortener = vm.selected(Destination.SHORTEN)?.profile
-    if (!result.shortened && shortener != null) {
-        Text("Shortening sends this URL to ${shortener.originLabel}", style = MaterialTheme.typography.bodySmall)
-    }
-    TextButton(onClick = vm::dismissResult, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Done") }
 }
 
 @Composable
@@ -357,6 +426,10 @@ private fun PromptDialog(prompt: Prompt, respond: (String?) -> Unit) {
         is Prompt.Output -> AlertDialog(onDismissRequest = { respond("") }, title = { Text(prompt.title.take(200)) },
             text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(prompt.message.take(8192)) } },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Close") } })
+        is Prompt.Shorten -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Shorten URL?") },
+            text = { Text("Send the full URL to ${prompt.origin}?") },
+            confirmButton = { TextButton(onClick = { respond("") }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { respond(null) }) { Text("Cancel") } })
         is Prompt.Change -> AlertDialog(onDismissRequest = { respond(null) }, title = { Text("Change destination?") },
             text = { Text("${prompt.from} → ${prompt.to}") },
             confirmButton = { TextButton(onClick = { respond("") }) { Text("Replace") } },

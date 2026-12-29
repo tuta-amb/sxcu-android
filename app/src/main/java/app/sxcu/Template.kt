@@ -19,6 +19,7 @@ internal sealed interface Prompt {
     data class Input(val title: String, val initial: String) : Prompt
     data class Choose(val options: List<String>) : Prompt
     data class Output(val title: String, val message: String) : Prompt
+    data class Shorten(val origin: String) : Prompt
     data class Change(val from: String, val to: String) : Prompt
     data class Endpoint(val origin: String, val insecure: Boolean) : Prompt
 }

@@ -46,7 +46,7 @@ internal fun QrScreen(url: String, window: Window, close: () -> Unit) {
             window.colorMode = oldMode
         }
     }
-    Scaffold(topBar = { TopAppBar(title = { Text("QR code") }, navigationIcon = { TextButton(onClick = close) { Text("Back") } }) }) { inset ->
+    Scaffold(topBar = { TopAppBar(title = { Text("QR code") }, navigationIcon = { ActionIcon(R.drawable.ic_back, "Back", close) }) }) { inset ->
         Box(Modifier.fillMaxSize().padding(inset).padding(12.dp), contentAlignment = Alignment.Center) {
             if (qr == null) Text(if (encoded.exceptionOrNull() is WriterException) "This URL is too long for a QR code. Shorten it first."
                 else "Couldn't draw the QR code.")

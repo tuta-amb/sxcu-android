@@ -177,3 +177,13 @@ internal fun httpLink(text: String): String? {
     val url = value.toHttpUrlOrNull() ?: return null
     return value.takeIf { url.username.isEmpty() && url.password.isEmpty() }
 }
+
+/** Change only the display name and retain fields newer or external SXCU clients need. */
+internal fun renameProfile(raw: String, name: String): String {
+    val label = name.trim()
+    requireConfig(label.isNotEmpty() && label.length <= 100 && label.none { it.isISOControl() }, "Enter a name up to 100 characters.")
+    val root = gson.fromJson(raw, JsonObject::class.java)
+    root.keySet().filter { it.equals("Name", ignoreCase = true) }.forEach { root.remove(it) }
+    root.addProperty("Name", label)
+    return root.toString()
+}

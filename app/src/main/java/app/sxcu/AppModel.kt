@@ -17,6 +17,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 import java.util.Locale
@@ -28,6 +33,8 @@ internal data class ProfileRecord(val id: String, val raw: String, val profile: 
 internal data class PickedFile(val uri: Uri, val name: String, val mime: String?, val length: Long)
 internal enum class InputTab(val title: String) { FILE("File"), TEXT("Text"), URL("URL") }
 internal data class ResultLink(val url: String, val shortened: Boolean, val warning: String? = null)
+internal data class ResultItem(val title: String, val progress: Transfer? = null, val phase: String? = "Waiting",
+    val link: ResultLink? = null, val failure: String? = null)
 internal data class AutoEffect(val link: String, val copy: Boolean, val share: Boolean)
 
 internal class AppModel(app: Application) : AndroidViewModel(app) {
@@ -35,6 +42,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val uploader = Uploader()
     private var work: Job? = null
+    private val promptLock = Mutex()
     private var promptAnswer: CompletableDeferred<String>? = null
     var prompt by mutableStateOf<Prompt?>(null)
         private set
@@ -48,19 +56,19 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         FollowUp.entries.firstOrNull { it.name == prefs.getString("follow_up", "") } ?: FollowUp.NONE))
         private set
     var tab by mutableStateOf(InputTab.FILE)
-    var picked by mutableStateOf<PickedFile?>(null)
+    var picked by mutableStateOf(emptyList<PickedFile>())
         private set
     var documentKind by mutableStateOf(Destination.FILE)
     var text by mutableStateOf("")
     var url by mutableStateOf("")
-    var result by mutableStateOf<ResultLink?>(null)
+    var results by mutableStateOf(emptyList<ResultItem>())
         private set
     var error by mutableStateOf<String?>(null)
         private set
     var busy by mutableStateOf(false)
         private set
     var managing by mutableStateOf(false)
-    var qr by mutableStateOf(false)
+    var qr by mutableStateOf<Int?>(null)
     var pendingEffect by mutableStateOf<AutoEffect?>(null)
         private set
     var jumpToInput by mutableStateOf(0)
@@ -135,6 +143,23 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         Destination.entries.filter { selection[it] == id }.forEach { choose(it, null) }
     }
 
+    fun rename(id: String, name: String) = task {
+        val record = profiles.firstOrNull { it.id == id } ?: throw UploaderError("This profile no longer exists.")
+        val next = withContext(Dispatchers.IO) {
+            val raw = renameProfile(record.raw, name)
+            record.copy(raw = raw, profile = Profile.parse(raw))
+        }
+        store(profiles.map { if (it.id == id) next else it })
+    }
+    fun export(id: String, uri: Uri) = task {
+        val record = profiles.firstOrNull { it.id == id } ?: throw UploaderError("This profile no longer exists.")
+        withContext(Dispatchers.IO) {
+            requireConfig(uri.scheme == "content", "Choose a location in Android's file picker.")
+            val out = resolver.openOutputStream(uri, "wt") ?: throw UploaderError("Couldn't export the SXCU.")
+            out.use { it.write(record.raw.toByteArray(Charsets.UTF_8)) }
+        }
+    }
+
     private suspend fun describe(uri: Uri, fallbackMime: String?): PickedFile = withContext(Dispatchers.IO) {
         requireConfig(uri.scheme == "content", "Only files shared through Android's document providers are supported.")
         var name: String? = null
@@ -152,35 +177,51 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             ?: fallbackMime?.takeUnless { '*' in it }
         PickedFile(uri, label, mime, size)
     }
-    fun pick(uri: Uri) = task {
-        val found = describe(uri, null)
-        setFile(found)
-        shareInput = false
+    fun pick(uris: List<Uri>) = task {
+        if (uris.isNotEmpty()) {
+            setFiles(uris, null)
+            shareInput = false
+        }
     }
-    private fun setFile(file: PickedFile) {
-        picked = file
-        documentKind = if (file.mime?.startsWith("image/") == true) Destination.IMAGE else Destination.FILE
+    private suspend fun setFiles(uris: List<Uri>, fallbackMime: String?) {
+        requireConfig(uris.size <= 40, "Choose up to 40 files at a time.")
+        val files = uris.distinct().map { describe(it, fallbackMime) }
+        picked = files
+        documentKind = if (files.any { it.isImage }) Destination.IMAGE else Destination.FILE
         tab = InputTab.FILE
     }
+    private val PickedFile.isImage: Boolean get() = mime?.startsWith("image/") == true
+    private fun kindFor(file: PickedFile) = if (documentKind == Destination.IMAGE && file.isImage) Destination.IMAGE else Destination.FILE
+    fun inputDestinations(): List<Destination> = when (tab) {
+        InputTab.FILE -> picked.map(::kindFor).distinct().ifEmpty { listOf(Destination.FILE) }
+        InputTab.TEXT -> listOf(Destination.TEXT)
+        InputTab.URL -> listOf(Destination.SHORTEN)
+    }
     fun receive(intent: Intent) {
-        if (intent.action != Intent.ACTION_SEND) return
+        if (intent.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
         if (busy) { error = "An upload or import is still running. Share again once it finishes."; return }
         task {
-            picked = null; text = ""; url = ""; pendingEffect = null; result = null; qr = false; shareInput = false
+            picked = emptyList(); text = ""; url = ""; pendingEffect = null; results = emptyList(); qr = null; shareInput = false
             @Suppress("DEPRECATION")
-            val stream = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-            val item = intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)
-            val uri = stream?.takeIf { it.scheme == "content" } ?: item?.uri?.takeIf { it.scheme == "content" }
-            val shared = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: item?.text)?.toString()
-                ?: item?.uri?.toString()?.let(::httpLink)
+            val streams = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                else intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            } else listOfNotNull(if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            val clip = intent.clipData
+            requireConfig((clip?.itemCount ?: 0) <= 40, "Choose up to 40 files at a time.")
+            val items = if (clip == null) emptyList() else List(clip.itemCount, clip::getItemAt)
+            val uris = (streams + items.mapNotNull { it.uri }).filter { it.scheme == "content" }.distinct()
+            val shared = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: items.singleOrNull()?.text)?.toString()
+                ?: items.singleOrNull()?.uri?.toString()?.let(::httpLink)
             when {
-                uri != null -> {
+                uris.isNotEmpty() -> {
                     requireConfig(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0,
-                        "The sending app didn't grant access to that file.")
-                    setFile(describe(uri, intent.type))
+                        "The sending app didn't grant access to these files.")
+                    requireConfig(streams.all { it.scheme == "content" }, "Some shared files are not accessible.")
+                    setFiles(uris, intent.type)
                 }
-                !shared.isNullOrBlank() -> {
+                intent.action == Intent.ACTION_SEND && !shared.isNullOrBlank() -> {
                     requireConfig(shared.length <= 1_048_576, "Shared text is too long.")
                     if (httpLink(shared) != null) { url = shared.trim(); tab = InputTab.URL }
                     else { text = shared; tab = InputTab.TEXT }
@@ -192,11 +233,13 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
             jumpToInput++
         }
     }
-    suspend fun ask(value: Prompt): String = withContext(Dispatchers.Main.immediate) {
-        val waiting = CompletableDeferred<String>()
-        promptAnswer = waiting
-        prompt = value
-        try { waiting.await() } finally { prompt = null; promptAnswer = null }
+    suspend fun ask(value: Prompt): String = promptLock.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            val waiting = CompletableDeferred<String>()
+            promptAnswer = waiting
+            prompt = value
+            try { waiting.await() } finally { prompt = null; promptAnswer = null }
+        }
     }
     fun respond(value: String?) {
         if (value == null) promptAnswer?.cancel() else promptAnswer?.complete(value)
@@ -205,55 +248,115 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
     fun consumeEffect() { pendingEffect = null }
 
     fun submit() = task {
-        val data = when (tab) {
-            InputTab.FILE -> {
-                val file = picked ?: throw UploaderError("Choose a file first.")
-                UploadInput(documentKind, file = UploadFile(file.name, file.mime, file.length) {
+        val items = when (tab) {
+            InputTab.FILE -> picked.map { file ->
+                file.name to UploadInput(kindFor(file), file = UploadFile(file.name, file.mime, file.length) {
                     resolver.openInputStream(file.uri) ?: throw FileNotFoundException()
                 })
-            }
+            }.also { requireConfig(it.isNotEmpty(), "Choose a file first.") }
             InputTab.TEXT -> {
                 requireConfig(text.isNotEmpty(), "Paste or enter text first.")
-                UploadInput(Destination.TEXT, text)
+                listOf("Text" to UploadInput(Destination.TEXT, text))
             }
-            InputTab.URL -> UploadInput(Destination.SHORTEN, httpLink(url) ?: throw UploaderError("Enter an HTTP(S) URL."))
+            InputTab.URL -> {
+                val value = httpLink(url) ?: throw UploaderError("Enter an HTTP(S) URL.")
+                listOf("URL" to UploadInput(Destination.SHORTEN, value))
+            }
         }
-        val active = selected(data.kind)?.profile ?: throw UploaderError("Select an SXCU for ${data.kind.title.lowercase()} first.")
+        val profilesByKind = items.map { it.second.kind }.distinct().associateWith { kind ->
+            selected(kind)?.profile ?: throw UploaderError("Select an SXCU for ${kind.title.lowercase()} first.")
+        }
         val follow = tasks
         val shortener = selected(Destination.SHORTEN)?.profile
-        var credential = false
-        var link = uploader.run(active, data, ::ask) { credential = true }
-        var shortened = data.kind == Destination.SHORTEN
-        var warning: String? = null
-        if (follow.shorten && !shortened && !credential) {
-            if (shortener == null) warning = "Upload succeeded. No shortener is selected; showing the original URL."
-            else try {
-                link = uploader.run(shortener, UploadInput(Destination.SHORTEN, link), ::ask) { credential = true }
-                shortened = true
-            } catch (e: CancellationException) {
-                // A cancel in the second stage must not hide a completed upload.
-                result = ResultLink(link, false, "Upload succeeded. Shortening was canceled.")
-                throw e
-            } catch (e: UploaderError) {
-                warning = "Upload succeeded. Shortening failed: ${e.message}"
+        val counts = items.groupingBy { it.first }.eachCount()
+        results = items.mapIndexed { i, (name, data) ->
+            ResultItem(if ((counts[name] ?: 0) > 1) "${i + 1}. $name" else name,
+                progress = data.file?.length?.takeIf { it >= 0 }?.let { Transfer(0, it, 0) })
+        }
+        picked = emptyList(); text = ""; url = ""; shareInput = false
+        val finished = BooleanArray(items.size)
+        val batch = Semaphore(4)
+        try {
+            coroutineScope {
+                items.forEachIndexed { i, (_, data) -> launch {
+                    try {
+                        batch.withPermit {
+                            update(i) { it.copy(phase = if (data.kind == Destination.SHORTEN) "Shortening" else "Uploading") }
+                            var credential = false
+                            var link = uploader.run(profilesByKind.getValue(data.kind), data, ::ask, { transfer ->
+                                launchProgress(i, transfer)
+                            }) { credential = true }
+                            var shortened = data.kind == Destination.SHORTEN
+                            var warning: String? = null
+                            update(i) { it.copy(link = ResultLink(link, shortened)) }
+                            if (follow.shorten && !shortened && !credential) {
+                                if (shortener == null) warning = "No shortener selected."
+                                else try {
+                                    update(i) { it.copy(phase = "Shortening", progress = null) }
+                                    link = uploader.run(shortener, UploadInput(Destination.SHORTEN, link), ::ask) { credential = true }
+                                    shortened = true
+                                } catch (e: UploaderError) {
+                                    warning = "Shortening failed: ${e.message}"
+                                }
+                            }
+                            if (credential) warning = "This URL contains a request credential. Automatic actions were skipped."
+                            update(i) { it.copy(link = ResultLink(link, shortened, warning), phase = null) }
+                            finished[i] = !credential
+                        }
+                    } catch (e: CancellationException) {
+                        update(i) { row -> row.copy(phase = null, failure = if (row.link == null) "Canceled" else null,
+                            link = row.link?.copy(warning = "Shortening canceled.")) }
+                        throw e
+                    } catch (e: Exception) {
+                        val detail = operationError(e)
+                        update(i) { row -> row.copy(phase = null, failure = if (row.link == null) detail else null,
+                            link = row.link?.copy(warning = detail)) }
+                    }
+                } }
             }
+            val first = finished.indexOfFirst { it }
+            if (first >= 0) {
+                val link = results[first].link?.url
+                if (link != null) {
+                    if (follow.followUp == FollowUp.QR) qr = first
+                    if (follow.copy || follow.followUp == FollowUp.SHARE) {
+                        pendingEffect = AutoEffect(link, follow.copy, follow.followUp == FollowUp.SHARE)
+                    }
+                }
+            }
+        } finally {
+            // A canceled child may never have started.
+            results = results.map { row -> if (row.phase != null) row.copy(phase = null, failure = "Canceled") else row }
         }
-        if (credential) warning = "This URL contains a credential from the request. Automatic actions were skipped."
-        result = ResultLink(link, shortened, warning)
-        qr = !credential && follow.followUp == FollowUp.QR
-        pendingEffect = if (credential) null else AutoEffect(link, follow.copy, follow.followUp == FollowUp.SHARE)
-        picked = null; text = ""; url = ""; shareInput = false
     }
-    fun shortenResult() = task {
-        val current = result ?: return@task
-        val shortener = selected(Destination.SHORTEN)?.profile ?: throw UploaderError("Select an SXCU URL shortener first.")
-        var warning: String? = null
-        val shorter = uploader.run(shortener, UploadInput(Destination.SHORTEN, current.url), ::ask) {
-            warning = "This URL contains a credential from the request."
+    private fun launchProgress(i: Int, transfer: Transfer) {
+        viewModelScope.launch {
+            update(i) { if (it.phase != null && it.link == null) it.copy(progress = transfer) else it }
         }
-        result = ResultLink(shorter, true, warning)
     }
-    fun dismissResult() { result = null; qr = false; pendingEffect = null; error = null }
+    private fun update(i: Int, change: (ResultItem) -> ResultItem) {
+        if (i in results.indices) results = results.toMutableList().apply { this[i] = change(this[i]) }
+    }
+    fun shortenResult(i: Int) = task {
+        val current = results.getOrNull(i)?.link ?: return@task
+        val shortener = selected(Destination.SHORTEN)?.profile ?: return@task
+        if (current.shortened) return@task
+        ask(Prompt.Shorten(shortener.originLabel))
+        update(i) { it.copy(phase = "Shortening", progress = null) }
+        try {
+            var warning: String? = null
+            val shorter = uploader.run(shortener, UploadInput(Destination.SHORTEN, current.url), ::ask) {
+                warning = "This URL contains a request credential."
+            }
+            update(i) { it.copy(link = ResultLink(shorter, true, warning)) }
+        } finally { update(i) { it.copy(phase = null) } }
+    }
+    fun dismissResult() { results = emptyList(); qr = null; pendingEffect = null; error = null }
+    private fun operationError(e: Exception): String = when (e) {
+        is UploaderError -> e.message ?: "Couldn't finish the operation."
+        is SecurityException -> "Android no longer grants access to that file. Select it again."
+        else -> "Couldn't open the file or finish the operation."
+    }
     fun clearError() { error = null }
     fun stop() { work?.cancel() }
     private fun task(block: suspend () -> Unit) {
@@ -263,9 +366,7 @@ internal class AppModel(app: Application) : AndroidViewModel(app) {
         work = viewModelScope.launch {
             try { loading.join(); block() }
             catch (e: CancellationException) { throw e }
-            catch (e: UploaderError) { error = e.message }
-            catch (_: SecurityException) { error = "Android no longer grants access to that file. Select it again." }
-            catch (_: Exception) { error = "Couldn't open the file or finish the operation." }
+            catch (e: Exception) { error = operationError(e) }
             finally { busy = false }
         }
     }
